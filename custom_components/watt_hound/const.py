@@ -17,9 +17,14 @@ DEFAULT_CLEAN_WINDOW = 6        # seconds – no other events allowed within thi
 DEFAULT_MIN_SAMPLES = 3         # minimum clean measurements before exposing a value
 DEFAULT_MAX_SAMPLES = 30        # rolling window size for the estimator
 
+# Plausibility limits for a single measured delta (W)
+MIN_VALID_DELTA = 0.5
+MAX_VALID_DELTA = 20000
+
 # Storage
 STORAGE_KEY = "watt_hound.learned"
 STORAGE_VERSION = 1
+SAVE_DELAY = 30  # seconds – batch writes to disk
 
 # Sensor attribute keys
 ATTR_ESTIMATED_POWER = "estimated_power"

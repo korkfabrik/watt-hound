@@ -1,0 +1,218 @@
+"""End-to-end tests for WattHound running inside a real Home Assistant core."""
+from datetime import timedelta
+
+from homeassistant import config_entries
+from homeassistant.core import HomeAssistant
+from homeassistant.data_entry_flow import FlowResultType
+from homeassistant.util import dt as dt_util
+from pytest_homeassistant_custom_component.common import (
+    MockConfigEntry,
+    async_fire_time_changed,
+)
+
+from custom_components.watt_hound.const import (
+    CONF_CLEAN_WINDOW,
+    CONF_EXCLUDED_ENTITIES,
+    CONF_MAX_SAMPLES,
+    CONF_MEASURE_DELAY,
+    CONF_MIN_SAMPLES,
+    CONF_POWER_SENSOR,
+    CONF_TRACK_LIGHTS,
+    CONF_TRACK_SWITCHES,
+    DOMAIN,
+)
+
+METER = "sensor.house_power"
+W = {"unit_of_measurement": "W"}
+
+CONFIG = {
+    CONF_POWER_SENSOR: METER,
+    CONF_MEASURE_DELAY: 4.0,
+    CONF_CLEAN_WINDOW: 6,
+    CONF_MIN_SAMPLES: 3,
+    CONF_MAX_SAMPLES: 30,
+    CONF_TRACK_LIGHTS: True,
+    CONF_TRACK_SWITCHES: True,
+    CONF_EXCLUDED_ENTITIES: ["switch.excluded"],
+}
+
+SENSOR = "sensor.kitchen_learned_power"
+
+
+async def _setup(hass: HomeAssistant, config=CONFIG) -> MockConfigEntry:
+    hass.states.async_set(METER, "200", W)
+    hass.states.async_set("light.kitchen", "off", {"friendly_name": "Kitchen"})
+    entry = MockConfigEntry(domain=DOMAIN, data=config, unique_id=METER)
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _advance(hass: HomeAssistant, seconds: float) -> None:
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(seconds=seconds))
+    await hass.async_block_till_done()
+
+
+async def _switch(hass, entity, state, meter_after, freezer):
+    """Toggle entity, then let the meter report the new value, then wait."""
+    hass.states.async_set(entity, state)
+    await hass.async_block_till_done()
+    hass.states.async_set(METER, str(meter_after), W)
+    freezer.tick(timedelta(seconds=5))
+    await _advance(hass, 0)
+
+
+# ---------------------------------------------------------------------------
+
+
+async def test_config_flow(hass: HomeAssistant) -> None:
+    hass.states.async_set(METER, "150", W)
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_POWER_SENSOR: METER}
+    )
+    assert result["step_id"] == "timing"
+
+    # window < delay is rejected
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_MEASURE_DELAY: 8, CONF_CLEAN_WINDOW: 4, CONF_MIN_SAMPLES: 3, CONF_MAX_SAMPLES: 30},
+    )
+    assert result["errors"] == {CONF_CLEAN_WINDOW: "window_smaller_than_delay"}
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"],
+        {CONF_MEASURE_DELAY: 4, CONF_CLEAN_WINDOW: 6, CONF_MIN_SAMPLES: 3, CONF_MAX_SAMPLES: 30},
+    )
+    assert result["step_id"] == "tracking"
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_TRACK_LIGHTS: True, CONF_TRACK_SWITCHES: False}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_MIN_SAMPLES] == 3
+    assert isinstance(result["data"][CONF_MIN_SAMPLES], int)
+
+    # Second setup for the same meter aborts
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {CONF_POWER_SENSOR: METER}
+    )
+    assert result["type"] is FlowResultType.ABORT
+    assert result["reason"] == "already_configured"
+
+
+async def test_config_flow_bad_sensor(hass: HomeAssistant) -> None:
+    hass.states.async_set("sensor.temp", "21.5", {"unit_of_measurement": "°C"})
+    hass.states.async_set("sensor.text", "hello")
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": config_entries.SOURCE_USER}
+    )
+    for entity, err in (
+        ("sensor.temp", "sensor_wrong_unit"),
+        ("sensor.text", "sensor_not_numeric"),
+        ("sensor.missing", "sensor_not_found"),
+    ):
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {CONF_POWER_SENSOR: entity}
+        )
+        assert result["errors"] == {CONF_POWER_SENSOR: err}
+
+
+async def test_learns_power(hass: HomeAssistant, freezer) -> None:
+    await _setup(hass)
+    state = hass.states.get(SENSOR)
+    assert state is not None
+    assert state.state == "unknown"
+    assert state.attributes["unit_of_measurement"] == "W"
+
+    await _switch(hass, "light.kitchen", "on", 260, freezer)   # +60
+    await _switch(hass, "light.kitchen", "off", 201, freezer)  # -59
+    assert hass.states.get(SENSOR).state == "unknown"  # 2 < min_samples
+    await _switch(hass, "light.kitchen", "on", 262, freezer)   # +61
+
+    state = hass.states.get(SENSOR)
+    assert float(state.state) == 60.0
+    assert state.attributes["sample_count"] == 3
+    assert state.attributes["dirty_count"] == 0
+
+
+async def test_overlap_is_dirty(hass: HomeAssistant, freezer) -> None:
+    await _setup(hass)
+    hass.states.async_set("light.hall", "off")
+    await hass.async_block_till_done()
+
+    hass.states.async_set("light.kitchen", "on")
+    hass.states.async_set("light.hall", "on")
+    await hass.async_block_till_done()
+    hass.states.async_set(METER, "300", W)
+    freezer.tick(timedelta(seconds=5))
+    await _advance(hass, 0)
+
+    assert hass.states.get(SENSOR).attributes["dirty_count"] == 1
+    assert hass.states.get(SENSOR).attributes["sample_count"] == 0
+    assert hass.states.get("sensor.hall_learned_power").attributes["dirty_count"] == 1
+
+
+async def test_late_entity_and_exclusion(hass: HomeAssistant, freezer) -> None:
+    """Entities created after setup get a sensor; excluded ones never do."""
+    await _setup(hass)
+    hass.states.async_set("switch.late", "off")
+    hass.states.async_set("switch.excluded", "off")
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.late_learned_power") is not None
+    assert hass.states.get("sensor.excluded_learned_power") is None
+
+    await _switch(hass, "switch.late", "on", 1200, freezer)
+    assert hass.states.get("sensor.late_learned_power").attributes["sample_count"] == 1
+
+
+async def test_kw_meter(hass: HomeAssistant, freezer) -> None:
+    await _setup(hass)
+    hass.states.async_set(METER, "0.2", {"unit_of_measurement": "kW"})
+    await hass.async_block_till_done()
+    for state, kw in (("on", 0.25), ("off", 0.2), ("on", 0.25)):
+        hass.states.async_set("light.kitchen", state)
+        await hass.async_block_till_done()
+        hass.states.async_set(METER, str(kw), {"unit_of_measurement": "kW"})
+        freezer.tick(timedelta(seconds=5))
+        await _advance(hass, 0)
+    assert float(hass.states.get(SENSOR).state) == 50.0
+
+
+async def test_persistence_and_options(hass: HomeAssistant, freezer) -> None:
+    entry = await _setup(hass)
+    for st, p in (("on", 260), ("off", 200), ("on", 260)):
+        await _switch(hass, "light.kitchen", st, p, freezer)
+    assert float(hass.states.get(SENSOR).state) == 60.0
+
+    # Change options → entry reloads, learned data survives, new value is used
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    assert result["type"] is FlowResultType.FORM
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_MEASURE_DELAY: 4, CONF_CLEAN_WINDOW: 6, CONF_MIN_SAMPLES: 5,
+            CONF_MAX_SAMPLES: 30, CONF_TRACK_LIGHTS: True, CONF_TRACK_SWITCHES: True,
+            CONF_EXCLUDED_ENTITIES: [],
+        },
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    await hass.async_block_till_done()
+    assert entry.options[CONF_MIN_SAMPLES] == 5
+    state = hass.states.get(SENSOR)
+    assert state.state == "unknown"  # 3 samples < new min 5
+    assert state.attributes["sample_count"] == 3
+
+    # Options form now shows the *new* value as default
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    defaults = {str(k): k.default() for k in result["data_schema"].schema}
+    assert defaults[CONF_MIN_SAMPLES] == 5
+
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    await hass.async_block_till_done()

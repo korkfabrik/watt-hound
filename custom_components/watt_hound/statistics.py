@@ -33,11 +33,15 @@ class DeviceStats:
     def add_measurement(self, delta_w: float, event_type: str, ts: datetime) -> None:
         """Add a clean measurement.  event_type is 'on' or 'off'."""
         target = self.on_deltas if event_type == "on" else self.off_deltas
-        target.append(abs(delta_w))
-        # Trim to rolling window
-        if len(target) > self.max_samples:
-            target.pop(0)
+        target.append(round(abs(delta_w), 2))
+        self.trim()
         self.last_clean_ts = ts.isoformat()
+
+    def trim(self) -> None:
+        """Keep only the newest max_samples values per side (rolling window)."""
+        n = max(int(self.max_samples), 1)
+        del self.on_deltas[:-n]
+        del self.off_deltas[:-n]
 
     def add_dirty(self) -> None:
         self.dirty_count += 1
@@ -50,7 +54,7 @@ class DeviceStats:
     def sample_count(self) -> int:
         return len(self.on_deltas) + len(self.off_deltas)
 
-    def _trimmed_mean(self, values: list[float]) -> Optional[float]:
+    def trimmed_mean(self, values: list[float]) -> Optional[float]:
         """Median-absolute-deviation filter, then mean of survivors.
 
         Using the median as the centre point makes this robust against
@@ -81,8 +85,8 @@ class DeviceStats:
 
     def estimated_power(self, min_samples: int = 3) -> Optional[float]:
         """Best estimate of device power in Watts, or None if not ready."""
-        on_est = self._trimmed_mean(self.on_deltas)
-        off_est = self._trimmed_mean(self.off_deltas)
+        on_est = self.trimmed_mean(self.on_deltas)
+        off_est = self.trimmed_mean(self.off_deltas)
 
         # Need at least one side to have min_samples
         on_n = len(self.on_deltas)
@@ -131,9 +135,9 @@ class DeviceStats:
     @classmethod
     def from_dict(cls, data: dict) -> "DeviceStats":
         obj = cls(entity_id=data["entity_id"])
-        obj.on_deltas = data.get("on_deltas", [])
-        obj.off_deltas = data.get("off_deltas", [])
-        obj.dirty_count = data.get("dirty_count", 0)
+        obj.on_deltas = [float(v) for v in data.get("on_deltas", [])]
+        obj.off_deltas = [float(v) for v in data.get("off_deltas", [])]
+        obj.dirty_count = int(data.get("dirty_count", 0))
         obj.last_clean_ts = data.get("last_clean_ts")
-        obj.max_samples = data.get("max_samples", 30)
+        obj.max_samples = int(data.get("max_samples", 30))
         return obj

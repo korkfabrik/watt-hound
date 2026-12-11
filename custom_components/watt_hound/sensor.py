@@ -3,13 +3,13 @@ WattHound – sensor platform.
 
 Creates one sensor per tracked light/switch entity.
 The sensor exposes:
-  - state: estimated power in W (or None until enough samples)
+  - state: estimated power in W (unknown until enough samples)
   - attributes: confidence, sample count, on/off deltas, dirty count
 """
 from __future__ import annotations
 
 import logging
-from typing import Optional
+from typing import Any, Optional
 
 from homeassistant.components.sensor import (
     SensorDeviceClass,
@@ -17,18 +17,20 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import UnitOfPower
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers.entity import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.helpers.start import async_at_started
 
 from .const import (
-    DOMAIN,
     ATTR_CONFIDENCE,
-    ATTR_SAMPLE_COUNT,
-    ATTR_ON_DELTA_AVG,
-    ATTR_OFF_DELTA_AVG,
     ATTR_DIRTY_COUNT,
     ATTR_LAST_CLEAN,
+    ATTR_OFF_DELTA_AVG,
+    ATTR_ON_DELTA_AVG,
+    ATTR_SAMPLE_COUNT,
+    DOMAIN,
 )
 from .coordinator import PowerLearnerCoordinator
 
@@ -41,11 +43,33 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: PowerLearnerCoordinator = hass.data[DOMAIN][entry.entry_id]
+    known: set[str] = set()
 
-    tracked = coordinator.all_tracked_entities()
-    entities = [PowerLearnerSensor(coordinator, entity_id) for entity_id in tracked]
-    async_add_entities(entities, update_before_add=True)
-    _LOGGER.debug("WattHound: created %d sensor entities", len(entities))
+    @callback
+    def _add(entity_ids: list[str]) -> None:
+        new = [e for e in entity_ids if e not in known and coordinator.is_tracked(e)]
+        if not new:
+            return
+        known.update(new)
+        async_add_entities(PowerLearnerSensor(coordinator, e) for e in new)
+        _LOGGER.debug("WattHound: added %d sensor entities", len(new))
+
+    _add(coordinator.all_tracked_entities())
+
+    # Entities that appear later (other integrations still loading, new devices)
+    coordinator.set_new_entity_callback(lambda entity_id: _add([entity_id]))
+
+    # Once HA has fully started, pick up everything that exists by then
+    entry.async_on_unload(
+        async_at_started(hass, lambda _hass: _add(coordinator.all_tracked_entities()))
+    )
+
+
+def _friendly_name(hass: HomeAssistant, entity_id: str) -> str:
+    state = hass.states.get(entity_id)
+    if state is not None and state.name and state.name != entity_id:
+        return state.name
+    return entity_id.split(".", 1)[-1].replace("_", " ").title()
 
 
 class PowerLearnerSensor(SensorEntity):
@@ -53,42 +77,29 @@ class PowerLearnerSensor(SensorEntity):
 
     _attr_device_class = SensorDeviceClass.POWER
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_native_unit_of_measurement = "W"
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
     _attr_icon = "mdi:lightning-bolt-circle"
     _attr_should_poll = False
+    _attr_suggested_display_precision = 1
 
     def __init__(self, coordinator: PowerLearnerCoordinator, tracked_entity_id: str) -> None:
         self._coordinator = coordinator
         self._tracked_entity_id = tracked_entity_id
 
-        # Build a human-readable name from the entity_id
-        # e.g. light.wohnzimmer_decke  →  "Wohnzimmer Decke (Learned Power)"
-        domain, name_raw = tracked_entity_id.split(".", 1)
-        friendly = name_raw.replace("_", " ").title()
+        friendly = _friendly_name(coordinator.hass, tracked_entity_id)
         self._attr_name = f"{friendly} Learned Power"
         self._attr_unique_id = f"{DOMAIN}_{tracked_entity_id}"
-
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, tracked_entity_id)},
-            name=self._attr_name,
+            name=f"WattHound {friendly}",
             manufacturer="WattHound",
             model="Virtual Power Sensor",
         )
 
     async def async_added_to_hass(self) -> None:
-        @callback
-        def _on_update() -> None:
-            self._handle_coordinator_update()
-
-        self._coordinator.register_update_callback(_on_update)
-        self._remove_cb = _on_update
-
-    async def async_will_remove_from_hass(self) -> None:
-        self._coordinator.unregister_update_callback(self._remove_cb)
-
-    @callback
-    def _handle_coordinator_update(self) -> None:
-        self.async_write_ha_state()
+        self.async_on_remove(
+            self._coordinator.register_update_callback(self.async_write_ha_state)
+        )
 
     @property
     def native_value(self) -> Optional[float]:
@@ -98,7 +109,7 @@ class PowerLearnerSensor(SensorEntity):
         return stats.estimated_power(self._coordinator.min_samples)
 
     @property
-    def extra_state_attributes(self) -> dict:
+    def extra_state_attributes(self) -> dict[str, Any]:
         stats = self._coordinator.get_stats(self._tracked_entity_id)
         if stats is None:
             return {
@@ -111,9 +122,8 @@ class PowerLearnerSensor(SensorEntity):
                 "tracked_entity": self._tracked_entity_id,
             }
 
-        on_avg = stats._trimmed_mean(stats.on_deltas)
-        off_avg = stats._trimmed_mean(stats.off_deltas)
-
+        on_avg = stats.trimmed_mean(stats.on_deltas)
+        off_avg = stats.trimmed_mean(stats.off_deltas)
         return {
             ATTR_CONFIDENCE: stats.confidence(self._coordinator.min_samples),
             ATTR_SAMPLE_COUNT: stats.sample_count,
@@ -123,9 +133,3 @@ class PowerLearnerSensor(SensorEntity):
             ATTR_LAST_CLEAN: stats.last_clean_ts,
             "tracked_entity": self._tracked_entity_id,
         }
-
-    @property
-    def available(self) -> bool:
-        # Sensor is always "available" (shows None until enough data)
-        power_state = self.hass.states.get(self._coordinator.power_sensor)
-        return power_state is not None and power_state.state not in ("unavailable", "unknown")

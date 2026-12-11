@@ -22,7 +22,7 @@ If two devices switch within the clean window of each other, both measurements a
 
 ## Supported meters
 
-Any Home Assistant sensor entity with a numeric power reading in Watts works:
+Any Home Assistant sensor entity with a numeric power reading in W or kW works:
 
 | Meter | Notes |
 |---|---|
@@ -39,10 +39,15 @@ Any Home Assistant sensor entity with a numeric power reading in Watts works:
 
 ### Via HACS (recommended)
 
-1. In HACS → Integrations → ⋮ → Custom repositories
-2. Add this repository URL, category: Integration
-3. Install **WattHound**
+[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=korkfabrik&repository=watt-hound&category=integration)
+
+1. In HACS → ⋮ (top right) → **Custom repositories**
+2. Add `https://github.com/korkfabrik/watt-hound`, type: **Integration**
+3. Search for **WattHound** in HACS and download it
 4. Restart Home Assistant
+5. **Settings → Devices & Services → Add Integration → WattHound**
+
+Requires Home Assistant 2024.12 or newer.
 
 ### Manual
 
@@ -110,9 +115,20 @@ Then add the resulting `kWh` sensor under **Settings → Energy → Individual d
 ## Tips
 
 - **First few days**: Many measurements will be dirty. This is normal. Confidence rises as your devices get isolated switch events.
-- **Dimmer devices**: Each brightness level is treated as a separate on-event. Average converges toward typical-use brightness over time.
+- **Dimmer devices**: Only off→on and on→off transitions are measured, so the learned value reflects the brightness the light is usually switched at. Brightness changes while on are ignored (see roadmap v0.4).
+- **Light groups**: A group switches together with its members, so those events are always dirty. Exclude light/switch groups.
+- **Debugging**: Add `logger: logs: custom_components.watt_hound: debug` to `configuration.yaml` to see every measurement in the log.
 - **Devices with own meters**: Exclude them in step 3. There's no benefit in learning what you already know.
 - **Standby loads**: The delta measures the difference between whatever state the device was in before and after. If a TV draws 5 W in standby, the "on" delta will reflect the step from 5 W to active power.
+
+---
+
+## Development
+
+```bash
+pip install pytest-homeassistant-custom-component
+pytest
+```
 
 ---
 

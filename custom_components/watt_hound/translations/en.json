@@ -33,10 +33,11 @@
       "sensor_unavailable": "Sensor is currently unavailable. Check your device.",
       "sensor_not_numeric": "Sensor value is not a number. Only numeric power sensors are supported.",
       "must_be_positive": "Value must be greater than zero.",
-      "window_smaller_than_delay": "Clean window should be at least as large as the measure delay."
+      "window_smaller_than_delay": "Clean window should be at least as large as the measure delay.",
+      "sensor_wrong_unit": "Sensor must report power in W or kW."
     },
     "abort": {
-      "already_configured": "WattHound is already configured."
+      "already_configured": "WattHound is already configured for this power sensor."
     }
   },
   "options": {
@@ -51,8 +52,17 @@
           "track_lights": "Track light entities",
           "track_switches": "Track switch entities",
           "excluded_entities": "Excluded entities"
-        }
+        },
+        "description": "Changes take effect immediately; learned values are kept."
       }
+    },
+    "error": {
+      "sensor_not_found": "Sensor entity not found in Home Assistant.",
+      "sensor_unavailable": "Sensor is currently unavailable. Check your device.",
+      "sensor_not_numeric": "Sensor value is not a number. Only numeric power sensors are supported.",
+      "must_be_positive": "Value must be greater than zero.",
+      "window_smaller_than_delay": "Clean window should be at least as large as the measure delay.",
+      "sensor_wrong_unit": "Sensor must report power in W or kW."
     }
   }
 }

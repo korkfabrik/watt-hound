@@ -33,10 +33,11 @@
       "sensor_unavailable": "Sensor ist aktuell nicht verfügbar. Gerät prüfen.",
       "sensor_not_numeric": "Sensorwert ist keine Zahl. Nur numerische Leistungssensoren werden unterstützt.",
       "must_be_positive": "Wert muss größer als null sein.",
-      "window_smaller_than_delay": "Das saubere Fenster sollte mindestens so groß wie die Messverzögerung sein."
+      "window_smaller_than_delay": "Das saubere Fenster sollte mindestens so groß wie die Messverzögerung sein.",
+      "sensor_wrong_unit": "Der Sensor muss die Leistung in W oder kW melden."
     },
     "abort": {
-      "already_configured": "WattHound ist bereits konfiguriert."
+      "already_configured": "WattHound ist für diesen Leistungssensor bereits eingerichtet."
     }
   },
   "options": {
@@ -51,8 +52,17 @@
           "track_lights": "Licht-Entitäten erfassen",
           "track_switches": "Schalter-Entitäten erfassen",
           "excluded_entities": "Ausgeschlossene Entitäten"
-        }
+        },
+        "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten."
       }
+    },
+    "error": {
+      "sensor_not_found": "Sensor-Entität nicht in Home Assistant gefunden.",
+      "sensor_unavailable": "Sensor ist aktuell nicht verfügbar. Gerät prüfen.",
+      "sensor_not_numeric": "Sensorwert ist keine Zahl. Nur numerische Leistungssensoren werden unterstützt.",
+      "must_be_positive": "Wert muss größer als null sein.",
+      "window_smaller_than_delay": "Das saubere Fenster sollte mindestens so groß wie die Messverzögerung sein.",
+      "sensor_wrong_unit": "Der Sensor muss die Leistung in W oder kW melden."
     }
   }
 }
