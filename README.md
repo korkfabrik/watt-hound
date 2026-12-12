@@ -39,15 +39,17 @@ Any Home Assistant sensor entity with a numeric power reading in W or kW works:
 
 ## Installation
 
-### Via HACS (recommended)
+### Via the Marketplace (recommended)
 
-[![Open in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=korkfabrik&repository=watt-hound&category=integration)
+[![Open in the Marketplace](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=korkfabrik&repository=watt-hound&category=integration)
 
-1. In HACS → ⋮ (top right) → **Custom repositories**
-2. Add `https://github.com/korkfabrik/watt-hound`, type: **Integration**
-3. Search for **WattHound** in HACS and download it
-4. Restart Home Assistant
-5. **Settings → Devices & Services → Add Integration → WattHound**
+1. **Settings → Marketplace**. Custom repositories need a GitHub connection: if the Marketplace asks for it, follow **Connect GitHub** (you enter a code on GitHub, never your password).
+2. ⋮ (top right) → **Custom repositories**: add `https://github.com/korkfabrik/watt-hound`, type **Integration**.
+3. Open **WattHound** in the Marketplace and install it.
+4. Restart Home Assistant.
+5. **Settings → Devices & services → Add integration → WattHound**
+
+Before Home Assistant 2026.12 the Marketplace was the separate HACS integration; the steps are the same there.
 
 Requires Home Assistant 2024.12 or newer. Tested with 2025.1, 2026.10 and 2026.12.
 
@@ -59,7 +61,7 @@ Copy `custom_components/watt_hound` into your HA config directory and restart.
 
 ## Configuration
 
-Go to **Settings → Devices & Services → Add Integration → WattHound**.
+Go to **Settings → Devices & services → Add integration → WattHound**.
 
 The setup wizard has three steps:
 
@@ -131,28 +133,8 @@ Then add the resulting `kWh` sensor under **Settings → Energy → Individual d
 - **Dimmer devices**: Only off→on and on→off transitions are measured, so the learned value reflects the brightness the light is usually switched at. Brightness changes while on are ignored (see roadmap v0.4).
 - **Light groups**: Groups are skipped automatically. Groups that HA cannot recognise as such (e.g. Zigbee2MQTT or deCONZ groups) switch together with their members, so those events are always dirty: exclude them in step 3.
 - **Debugging**: Add `logger: logs: custom_components.watt_hound: debug` to `configuration.yaml` to see every measurement in the log.
-- **Devices with own meters**: Exclude them in step 3. There's no benefit in learning what you already know.
+- **Devices with own meters**: Skipped automatically when their device has a power sensor (Shelly Plug, 1PM, ...). Exclude others in step 3: there's no benefit in learning what you already know.
 - **Standby loads**: The delta measures the difference between whatever state the device was in before and after. If a TV draws 5 W in standby, the "on" delta will reflect the step from 5 W to active power.
-
----
-
-## Development
-
-```bash
-pip install pytest-homeassistant-custom-component
-pytest
-```
-
-To test against a Home Assistant release that is newer than the test plugin (currently 2026.12), install it on top and use the start script:
-
-```bash
-pip install pytest-homeassistant-custom-component homeassistant==2026.12.2
-python scripts/pytest_ha_next.py
-```
-
-### Releasing
-
-Raise `version` in `custom_components/watt_hound/manifest.json` and push to `main`. When the *Validate* workflow has passed, the *Release* workflow creates the GitHub release `vX.Y.Z` with generated notes. HACS offers it as an update.
 
 ---
 
