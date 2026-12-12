@@ -216,3 +216,82 @@ async def test_persistence_and_options(hass: HomeAssistant, freezer) -> None:
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     await hass.async_block_till_done()
+
+
+async def test_estimated_power_follows_state(hass: HomeAssistant, freezer) -> None:
+    """Estimated Power is 0 W while off and the learned value while on."""
+    await _setup(hass)
+    est = "sensor.kitchen_estimated_power"
+    assert hass.states.get(est).state == "0.0"  # off
+
+    await _switch(hass, "light.kitchen", "on", 260, freezer)
+    assert hass.states.get(est).state == "unknown"  # on, not learned yet
+    await _switch(hass, "light.kitchen", "off", 200, freezer)
+    assert hass.states.get(est).state == "0.0"
+    await _switch(hass, "light.kitchen", "on", 260, freezer)
+    assert float(hass.states.get(est).state) == 60.0
+    assert float(hass.states.get(SENSOR).state) == 60.0
+
+    hass.states.async_set("light.kitchen", "off")
+    await hass.async_block_till_done()
+    assert hass.states.get(est).state == "0.0"
+    assert float(hass.states.get(SENSOR).state) == 60.0  # learned value stays
+
+    hass.states.async_set("light.kitchen", "unavailable")
+    await hass.async_block_till_done()
+    assert hass.states.get(est).state == "unknown"
+
+
+async def test_skips_config_hidden_and_group_entities(hass: HomeAssistant) -> None:
+    """No sensors for config switches, hidden entities and light groups."""
+    from homeassistant.const import EntityCategory
+    from homeassistant.helpers import entity_registry as er
+
+    ent_reg = er.async_get(hass)
+    ent_reg.async_get_or_create(
+        "switch", "test", "lock", suggested_object_id="child_lock",
+        entity_category=EntityCategory.CONFIG,
+    )
+    ent_reg.async_get_or_create(
+        "switch", "test", "wrapped", suggested_object_id="wrapped",
+        hidden_by=er.RegistryEntryHider.INTEGRATION,
+    )
+    hass.states.async_set("switch.child_lock", "off")
+    hass.states.async_set("switch.wrapped", "off")
+    hass.states.async_set("light.ground_floor", "off", {"entity_id": ["light.kitchen"]})
+    hass.states.async_set("light.hue_room", "off", {"is_hue_group": True})
+    await _setup(hass)
+
+    for name in ("child_lock", "wrapped", "ground_floor", "hue_room"):
+        assert hass.states.get(f"sensor.{name}_learned_power") is None, name
+        assert hass.states.get(f"sensor.{name}_estimated_power") is None, name
+    assert hass.states.get(SENSOR) is not None
+
+    # Switching a group does not make the member's measurement dirty
+    hass.states.async_set("light.ground_floor", "on", {"entity_id": ["light.kitchen"]})
+    await hass.async_block_till_done()
+    assert hass.states.get("sensor.ground_floor_learned_power") is None
+
+
+async def test_excluding_removes_existing_sensors(hass: HomeAssistant) -> None:
+    """Sensors of an entity that gets excluded later are removed with their device."""
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+    entry = await _setup(hass)
+    ent_reg = er.async_get(hass)
+    assert ent_reg.async_get(SENSOR) is not None
+
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(
+        result["flow_id"],
+        {
+            CONF_MEASURE_DELAY: 4, CONF_CLEAN_WINDOW: 6, CONF_MIN_SAMPLES: 3,
+            CONF_MAX_SAMPLES: 30, CONF_TRACK_LIGHTS: True, CONF_TRACK_SWITCHES: True,
+            CONF_EXCLUDED_ENTITIES: ["light.kitchen"],
+        },
+    )
+    await hass.async_block_till_done()
+    assert ent_reg.async_get(SENSOR) is None
+    assert ent_reg.async_get("sensor.kitchen_estimated_power") is None
+    devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
+    assert not [d for d in devices if (DOMAIN, "light.kitchen") in d.identifiers]

@@ -14,7 +14,8 @@ from datetime import datetime, timedelta
 from typing import Any, Optional
 
 from homeassistant.const import EVENT_STATE_CHANGED, STATE_OFF, STATE_ON
-from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -42,6 +43,12 @@ from .statistics import DeviceStats
 
 _LOGGER = logging.getLogger(__name__)
 
+def is_group_state(state: State) -> bool:
+    """True for light/switch groups (HA groups, Hue rooms/zones)."""
+    attrs = state.attributes
+    return bool(attrs.get("entity_id")) or bool(attrs.get("is_hue_group"))
+
+
 # Pending event: entity_id → (timestamp, power_before, event_type)
 PendingEvent = tuple[datetime, float, str]
 
@@ -61,6 +68,7 @@ class PowerLearnerCoordinator:
         self._legacy_store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._update_callbacks: set[Callable[[], None]] = set()
         self._new_entity_callback: Callable[[str], None] | None = None
+        self._ent_reg = er.async_get(hass)
 
     # ------------------------------------------------------------------
     # Properties from config
@@ -99,11 +107,32 @@ class PowerLearnerCoordinator:
             domains.append("switch")
         return tuple(domains)
 
-    def is_tracked(self, entity_id: str) -> bool:
-        """True if this entity belongs to a tracked domain and is not excluded."""
-        return (
-            entity_id.split(".", 1)[0] in self.tracked_domains
-            and entity_id not in self.excluded_entities
+    def is_tracked(self, entity_id: str, state: State | None = None) -> bool:
+        """True if WattHound should learn power for this entity.
+
+        Skipped: other domains, user exclusions, config/diagnostic entities
+        (child lock, LED indicator, ...), hidden or disabled entities (e.g. a
+        switch wrapped by "Change device type") and groups, which always switch
+        together with their members.
+        """
+        if not self.is_tracked_by_registry(entity_id):
+            return False
+        if state is None:
+            state = self.hass.states.get(entity_id)
+        return state is None or not is_group_state(state)
+
+    def is_tracked_by_registry(self, entity_id: str) -> bool:
+        """The part of is_tracked() that does not need the entity's state."""
+        if (
+            entity_id.split(".", 1)[0] not in self.tracked_domains
+            or entity_id in self.excluded_entities
+        ):
+            return False
+        entry = self._ent_reg.async_get(entity_id)
+        return entry is None or (
+            entry.entity_category is None
+            and entry.hidden_by is None
+            and entry.disabled_by is None
         )
 
     # ------------------------------------------------------------------
@@ -126,7 +155,9 @@ class PowerLearnerCoordinator:
         @callback
         def _event_filter(event_data: dict[str, Any]) -> bool:
             entity_id = event_data.get("entity_id", "")
-            return isinstance(entity_id, str) and self.is_tracked(entity_id)
+            return isinstance(entity_id, str) and self.is_tracked(
+                entity_id, event_data.get("new_state")
+            )
 
         self._unsub_bus = self.hass.bus.async_listen(
             EVENT_STATE_CHANGED, self._handle_state_change, event_filter=_event_filter

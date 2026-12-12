@@ -82,28 +82,35 @@ Settings can be changed later via the integration's **Configure** button.
 
 ## Entities
 
-For each tracked device, one sensor is created, e.g. `sensor.kitchen_learned_power` for `light.kitchen`. It belongs to a WattHound device (manufacturer "WattHound") named after the light or switch.
+For each tracked device, two sensors are created. They belong to a WattHound device (manufacturer "WattHound") named after the light or switch. Example for `light.kitchen`:
 
-- **State**: Estimated power in W (`unknown` until min_samples reached)
-- **Attributes**:
-  - `confidence` – 0.0 to 1.0, rises with more consistent measurements
-  - `sample_count` – total clean samples collected
-  - `on_delta_avg` – average measured delta on turn-on
-  - `off_delta_avg` – average measured delta on turn-off
-  - `dirty_count` – number of discarded dirty measurements
-  - `last_clean_measurement` – timestamp of last good sample
+| Sensor | State |
+|---|---|
+| `sensor.kitchen_learned_power` | Learned power draw in W, whether the light is on or off (`unknown` until min_samples reached) |
+| `sensor.kitchen_estimated_power` | Learned power while the light is on, `0` while it is off. Use this one for energy. |
+
+Attributes of the *Learned Power* sensor:
+
+- `confidence` – 0.0 to 1.0, rises with more consistent measurements
+- `sample_count` – total clean samples collected
+- `on_delta_avg` – average measured delta on turn-on
+- `off_delta_avg` – average measured delta on turn-off
+- `dirty_count` – number of discarded dirty measurements
+- `last_clean_measurement` – timestamp of last good sample
+
+**Not tracked automatically:** configuration and diagnostic switches (child lock, LED indicator, "do not disturb", ...), hidden or disabled entities (e.g. a switch shown as a light via *Change device type*) and groups (light/switch groups, Hue rooms and zones). Sensors that earlier versions created for these are removed.
 
 ---
 
 ## Energy Dashboard
 
-The virtual sensors report `device_class: power` and `state_class: measurement`. To add them to the Energy Dashboard, wrap them in an integration (Riemann sum) sensor:
+To add a device to the Energy Dashboard, wrap its **Estimated Power** sensor in an integration (Riemann sum) sensor. Do not use the *Learned Power* sensor here: it keeps its value while the device is off, so the energy would be counted around the clock.
 
 ```yaml
 sensor:
   - platform: integration
     name: "Wohnzimmer Decke Energy"
-    source: sensor.wohnzimmer_decke_learned_power
+    source: sensor.wohnzimmer_decke_estimated_power
     unit_prefix: k
     method: left
 ```
@@ -116,7 +123,7 @@ Then add the resulting `kWh` sensor under **Settings → Energy → Individual d
 
 - **First few days**: Many measurements will be dirty. This is normal. Confidence rises as your devices get isolated switch events.
 - **Dimmer devices**: Only off→on and on→off transitions are measured, so the learned value reflects the brightness the light is usually switched at. Brightness changes while on are ignored (see roadmap v0.4).
-- **Light groups**: A group switches together with its members, so those events are always dirty. Exclude light/switch groups.
+- **Light groups**: Groups are skipped automatically. Groups that HA cannot recognise as such (e.g. Zigbee2MQTT or deCONZ groups) switch together with their members, so those events are always dirty: exclude them in step 3.
 - **Debugging**: Add `logger: logs: custom_components.watt_hound: debug` to `configuration.yaml` to see every measurement in the log.
 - **Devices with own meters**: Exclude them in step 3. There's no benefit in learning what you already know.
 - **Standby loads**: The delta measures the difference between whatever state the device was in before and after. If a TV draws 5 W in standby, the "on" delta will reflect the step from 5 W to active power.
