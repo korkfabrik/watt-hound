@@ -9,7 +9,10 @@ from __future__ import annotations
 
 from typing import Any
 
-import voluptuous as vol
+try:  # Home Assistant 2026.12+ validates with probatio (voluptuous-compatible)
+    import probatio as vol
+except ImportError:  # older Home Assistant releases
+    import voluptuous as vol
 
 from homeassistant.config_entries import (
     ConfigEntry,

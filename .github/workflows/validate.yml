@@ -21,11 +21,32 @@ jobs:
       - uses: home-assistant/actions/hassfest@master
 
   tests:
+    name: tests (HA ${{ matrix.ha }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # oldest tested release
+          - ha: "2025.1.4"
+            python: "3.13"
+            plugin: "pytest-homeassistant-custom-component==0.13.205"
+            run: pytest -v
+          # release the test plugin is built for
+          - ha: "2026.10.4"
+            python: "3.14"
+            plugin: "pytest-homeassistant-custom-component==0.13.375"
+            run: pytest -v
+          # current release, newer than the test plugin: bridged by a start script
+          - ha: "2026.12.2"
+            python: "3.14"
+            plugin: "pytest-homeassistant-custom-component==0.13.375"
+            run: python scripts/pytest_ha_next.py -v
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.13"
-      - run: pip install pytest-homeassistant-custom-component
-      - run: pytest -v
+          python-version: ${{ matrix.python }}
+      - run: pip install "${{ matrix.plugin }}"
+      - run: pip install "homeassistant==${{ matrix.ha }}"
+      - run: ${{ matrix.run }}

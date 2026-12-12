@@ -81,19 +81,23 @@ class PowerLearnerSensor(SensorEntity):
     _attr_icon = "mdi:lightning-bolt-circle"
     _attr_should_poll = False
     _attr_suggested_display_precision = 1
+    # Entity name is combined with the device name ("Kitchen" + "Learned Power").
+    # This keeps the entity ID sensor.<name>_learned_power stable from HA 2024.12
+    # through 2026.12+, where entity IDs are built from device + entity name.
+    _attr_has_entity_name = True
+    _attr_name = "Learned Power"
 
     def __init__(self, coordinator: PowerLearnerCoordinator, tracked_entity_id: str) -> None:
         self._coordinator = coordinator
         self._tracked_entity_id = tracked_entity_id
 
         friendly = _friendly_name(coordinator.hass, tracked_entity_id)
-        self._attr_name = f"{friendly} Learned Power"
         self._attr_unique_id = f"{DOMAIN}_{tracked_entity_id}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, tracked_entity_id)},
-            name=f"WattHound {friendly}",
+            name=friendly,
             manufacturer="WattHound",
-            model="Virtual Power Sensor",
+            model="Learned virtual power sensor",
         )
 
     async def async_added_to_hass(self) -> None:

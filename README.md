@@ -47,7 +47,7 @@ Any Home Assistant sensor entity with a numeric power reading in W or kW works:
 4. Restart Home Assistant
 5. **Settings → Devices & Services → Add Integration → WattHound**
 
-Requires Home Assistant 2024.12 or newer.
+Requires Home Assistant 2024.12 or newer. Tested with 2025.1, 2026.10 and 2026.12.
 
 ### Manual
 
@@ -82,7 +82,7 @@ Settings can be changed later via the integration's **Configure** button.
 
 ## Entities
 
-For each tracked device, one sensor is created:
+For each tracked device, one sensor is created, e.g. `sensor.kitchen_learned_power` for `light.kitchen`. It belongs to a WattHound device (manufacturer "WattHound") named after the light or switch.
 
 - **State**: Estimated power in W (`unknown` until min_samples reached)
 - **Attributes**:
@@ -128,6 +128,13 @@ Then add the resulting `kWh` sensor under **Settings → Energy → Individual d
 ```bash
 pip install pytest-homeassistant-custom-component
 pytest
+```
+
+To test against a Home Assistant release that is newer than the test plugin (currently 2026.12), install it on top and use the start script:
+
+```bash
+pip install pytest-homeassistant-custom-component homeassistant==2026.12.2
+python scripts/pytest_ha_next.py
 ```
 
 ---
