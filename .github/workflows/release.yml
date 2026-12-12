@@ -1,0 +1,52 @@
+name: Release
+
+# Creates a GitHub release (and tag) vX.Y.Z when the version in manifest.json
+# has no release yet. Runs only after "Validate" passed on main, so HACS
+# never offers an untested version.
+
+on:
+  workflow_run:
+    workflows: [Validate]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push')
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Read version from manifest.json
+        id: version
+        run: |
+          version=$(jq -r .version custom_components/watt_hound/manifest.json)
+          echo "Manifest version: $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Create release if missing
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          tag="v$VERSION"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "Release $tag already exists, nothing to do."
+            exit 0
+          fi
+          gh release create "$tag" \
+            --target "$SHA" \
+            --title "WattHound $VERSION" \
+            --generate-notes
+          echo "Created release $tag for $SHA"

@@ -148,6 +148,10 @@ pip install pytest-homeassistant-custom-component homeassistant==2026.12.2
 python scripts/pytest_ha_next.py
 ```
 
+### Releasing
+
+Raise `version` in `custom_components/watt_hound/manifest.json` and push to `main`. When the *Validate* workflow has passed, the *Release* workflow creates the GitHub release `vX.Y.Z` with generated notes. HACS offers it as an update.
+
 ---
 
 ## License
