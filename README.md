@@ -135,6 +135,21 @@ The energy is an estimate: the learned power times the on-time. Do not use the *
 
 ---
 
+## Dashboard
+
+[`docs/dashboard.yaml`](docs/dashboard.yaml) is a ready-made dashboard built from standard cards. It shows:
+
+- house power, how much of it WattHound explains, and the unexplained rest
+- which tracked devices are on right now
+- devices that are still learning, with confidence and sample counts
+- all devices with learned power, confidence, phase, energy and on-time
+
+To add it: **Settings → Dashboards → Add dashboard → New dashboard from scratch**. Open the new dashboard, choose *⋮ → Edit dashboard → ⋮ → Raw configuration editor*, paste the file and save.
+
+The cards find all WattHound sensors on their own. Only the two *Unexplained power* cards name `sensor.watthound_unexplained_power`. Change it there if you renamed that sensor.
+
+---
+
 ## Tips
 
 - **First few days**: Many measurements will be dirty. This is normal. Confidence rises as your devices get isolated switch events.

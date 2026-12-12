@@ -1,0 +1,141 @@
+# WattHound dashboard
+#
+# Settings → Dashboards → Add dashboard → "New dashboard from scratch",
+# open it, ⋮ → Edit dashboard → ⋮ → Raw configuration editor,
+# replace everything with this file and save.
+#
+# No editing needed: the cards find all WattHound sensors by themselves.
+# Only the "Unexplained power" cards name an entity. If you renamed it, or run
+# more than one WattHound entry (then it is ..._unexplained_power_2), change it there.
+
+title: WattHound
+views:
+  - title: WattHound
+    path: watthound
+    icon: mdi:dog-side
+    type: sections
+    max_columns: 3
+    sections:
+      - type: grid
+        cards:
+          - type: heading
+            heading: House
+            icon: mdi:home-lightning-bolt
+          - type: markdown
+            content: |-
+              {%- set ns = namespace(on=0, kwh=0.0, devices=0, u=none) %}
+              {%- set ents = integration_entities('watt_hound') %}
+              {%- for e in ents %}
+                {%- if state_attr(e, 'confidence') is not none %}
+                  {%- set ns.devices = ns.devices + 1 %}
+                  {%- if is_state(state_attr(e, 'tracked_entity'), 'on') %}
+                    {%- set ns.on = ns.on + 1 %}
+                  {%- endif %}
+                {%- elif state_attr(e, 'uncounted_hours') is not none %}
+                  {%- set ns.kwh = ns.kwh + states(e) | float(0) %}
+                {%- elif state_attr(e, 'explained_power') is not none %}
+                  {%- set ns.u = e %}
+                {%- endif %}
+              {%- endfor %}
+              {%- set house = state_attr(ns.u, 'house_power') if ns.u else none %}
+              {%- set explained = state_attr(ns.u, 'explained_power') | float(0) if ns.u else 0 %}
+              | | |
+              |:--|--:|
+              | House power | {{ house | round(0) ~ ' W' if house is not none else '–' }} |
+              | Explained by WattHound | {{ explained | round(0) }} W |
+              | Share explained | {{ (100 * explained / house) | round(0) ~ ' %' if house else '–' }} |
+              | Devices on | {{ ns.on }} of {{ ns.devices }} |
+              | Energy counted | {{ ns.kwh | round(2) }} kWh |
+          - type: tile
+            entity: sensor.watthound_unexplained_power
+            name: Unexplained power
+          - type: history-graph
+            title: Unexplained power, 24 h
+            hours_to_show: 24
+            entities:
+              - entity: sensor.watthound_unexplained_power
+                name: Unexplained
+
+      - type: grid
+        cards:
+          - type: heading
+            heading: Switched on now
+            icon: mdi:lightbulb-on
+          - type: markdown
+            content: |-
+              {%- set ns = namespace(rows=[]) %}
+              {%- for e in integration_entities('watt_hound') %}
+                {%- set t = state_attr(e, 'tracked_entity') %}
+                {%- if state_attr(e, 'confidence') is not none and is_state(t, 'on') %}
+                  {%- set ns.rows = ns.rows + [dict(name=state_attr(t, 'friendly_name') or t, w=states(e) | float(-1))] %}
+                {%- endif %}
+              {%- endfor %}
+              {%- if ns.rows %}
+              | Device | Power |
+              |:--|--:|
+              {%- for r in ns.rows | sort(attribute='w', reverse=true) %}
+              | {{ r.name }} | {{ r.w | round(1) ~ ' W' if r.w >= 0 else 'learning…' }} |
+              {%- endfor %}
+              {%- else %}
+              Nothing tracked is on.
+              {%- endif %}
+
+          - type: heading
+            heading: Still learning
+            icon: mdi:school
+          - type: markdown
+            content: |-
+              {%- set ns = namespace(rows=[]) %}
+              {%- for e in integration_entities('watt_hound') %}
+                {%- set c = state_attr(e, 'confidence') %}
+                {%- if c is not none and c < 0.6 %}
+                  {%- set t = state_attr(e, 'tracked_entity') %}
+                  {%- set ns.rows = ns.rows + [dict(name=state_attr(t, 'friendly_name') or t, c=c, n=state_attr(e, 'sample_count'), dirty=state_attr(e, 'dirty_count'))] %}
+                {%- endif %}
+              {%- endfor %}
+              {%- if ns.rows %}
+              | Device | Confidence | Clean | Skipped |
+              |:--|--:|--:|--:|
+              {%- for r in ns.rows | sort(attribute='c') %}
+              | {{ r.name }} | {{ (100 * r.c) | round(0) }} % | {{ r.n }} | {{ r.dirty }} |
+              {%- endfor %}
+
+              *Switch these on and off a few times while nothing else changes.*
+              {%- else %}
+              All devices are learned.
+              {%- endif %}
+
+      - type: grid
+        column_span: 3
+        cards:
+          - type: heading
+            heading: Devices
+            icon: mdi:format-list-bulleted
+          - type: markdown
+            content: |-
+              {%- set ents = integration_entities('watt_hound') %}
+              {%- set ns = namespace(rows=[], phases=false) %}
+              {%- for e in ents %}
+                {%- if state_attr(e, 'confidence') is not none %}
+                  {%- set t = state_attr(e, 'tracked_entity') %}
+                  {%- set u = namespace(kwh=0.0, h=0.0) %}
+                  {%- for x in ents | select('is_state_attr', 'tracked_entity', t) %}
+                    {%- if state_attr(x, 'uncounted_hours') is not none %}
+                      {%- set u.kwh = states(x) | float(0) %}
+                    {%- elif state_attr(x, 'device_class') == 'duration' %}
+                      {%- set u.h = states(x) | float(0) %}
+                    {%- endif %}
+                  {%- endfor %}
+                  {%- if 'phase' in states[e].attributes %}{% set ns.phases = true %}{% endif %}
+                  {%- set ns.rows = ns.rows + [dict(name=state_attr(t, 'friendly_name') or t, on=is_state(t, 'on'), w=states(e) | float(-1), c=state_attr(e, 'confidence'), phase=state_attr(e, 'phase') or '–', kwh=u.kwh, h=u.h)] %}
+                {%- endif %}
+              {%- endfor %}
+              {%- if ns.rows %}
+              | Device | | Learned | Confidence |{{ ' Phase |' if ns.phases }} Energy | On time |
+              |:--|:-:|--:|--:|{{ ':-:|' if ns.phases }}--:|--:|
+              {%- for r in ns.rows | sort(attribute='kwh', reverse=true) %}
+              | {{ r.name }} | {{ '🟡' if r.on else '⚫' }} | {{ r.w | round(1) ~ ' W' if r.w >= 0 else '–' }} | {{ (100 * r.c) | round(0) }} % |{{ ' ' ~ r.phase ~ ' |' if ns.phases }} {{ r.kwh | round(2) }} kWh | {{ r.h | round(1) }} h |
+              {%- endfor %}
+              {%- else %}
+              No WattHound devices yet.
+              {%- endif %}

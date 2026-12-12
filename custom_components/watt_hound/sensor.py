@@ -234,6 +234,7 @@ class PowerLearnerSensor(_WattHoundSensor):
                 ATTR_DIRTY_COUNT: 0,
                 ATTR_LAST_CLEAN: None,
                 "tracked_entity": self._tracked_entity_id,
+                **self._phase_attributes(),
             }
 
         on_avg = stats.trimmed_mean(stats.on_deltas)
