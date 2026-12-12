@@ -1,12 +1,20 @@
 """
 WattHound – sensor platform.
 
-Creates two sensors per tracked light/switch entity:
-  - Learned Power:   the learned power draw in W, whether the device is on or
-                     off (unknown until enough samples). Attributes carry
-                     confidence, sample count, on/off deltas, dirty count.
-  - Estimated Power: the learned power while the device is on, 0 W while it
-                     is off. This is the one to use for energy (kWh) sensors.
+Per tracked light/switch entity:
+  - Learned Power:    the learned power draw in W, whether the device is on or
+                      off (unknown until enough samples). Attributes carry
+                      confidence, sample count, on/off deltas, dirty count and,
+                      with one power sensor per phase, the phase.
+  - Estimated Power:  the learned power while the device is on, 0 W while off.
+  - Estimated Energy: kWh at the learned power while on, for the Energy
+                      Dashboard. On-time from before the first learned value
+                      is counted once that value is known.
+  - On Time:          total hours the device was on.
+
+Per config entry (device "WattHound"):
+  - Unexplained Power: house power minus the learned power of all devices that
+                       are on.
 """
 from __future__ import annotations
 
@@ -19,10 +27,16 @@ from homeassistant.components.sensor import (
     SensorStateClass,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.const import STATE_OFF, STATE_ON, UnitOfPower
+from homeassistant.const import (
+    STATE_OFF,
+    STATE_ON,
+    UnitOfEnergy,
+    UnitOfPower,
+    UnitOfTime,
+)
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr, entity_registry as er
-from homeassistant.helpers.device_registry import DeviceInfo
+from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.start import async_at_started
@@ -33,14 +47,19 @@ from .const import (
     ATTR_LAST_CLEAN,
     ATTR_OFF_DELTA_AVG,
     ATTR_ON_DELTA_AVG,
+    ATTR_PHASE,
+    ATTR_PHASE_SENSOR,
     ATTR_SAMPLE_COUNT,
     DOMAIN,
 )
-from .coordinator import PowerLearnerCoordinator, is_group_state
+from .coordinator import ALL, PowerLearnerCoordinator, is_group_state
 
 _LOGGER = logging.getLogger(__name__)
 
 ESTIMATED_SUFFIX = "_estimated_power"
+ENERGY_SUFFIX = "_estimated_energy"
+ON_TIME_SUFFIX = "_on_time"
+DEVICE_SUFFIXES = (ESTIMATED_SUFFIX, ENERGY_SUFFIX, ON_TIME_SUFFIX)
 
 
 async def async_setup_entry(
@@ -61,6 +80,8 @@ async def async_setup_entry(
         for e in new:
             entities.append(PowerLearnerSensor(coordinator, e))
             entities.append(EstimatedPowerSensor(coordinator, e))
+            entities.append(EstimatedEnergySensor(coordinator, e))
+            entities.append(OnTimeSensor(coordinator, e))
         async_add_entities(entities)
         _LOGGER.debug("WattHound: added sensors for %d entities", len(new))
 
@@ -69,6 +90,7 @@ async def async_setup_entry(
         _async_remove_untracked(hass, entry, coordinator)
         _add(coordinator.all_tracked_entities())
 
+    async_add_entities([UnexplainedPowerSensor(coordinator, entry)])
     _refresh()
 
     # Entities that appear later (other integrations still loading, new devices)
@@ -97,7 +119,13 @@ def _async_remove_untracked(
     }
     prefix = f"{DOMAIN}_"
     for reg_entry in er.async_entries_for_config_entry(ent_reg, entry.entry_id):
-        tracked = reg_entry.unique_id.removeprefix(prefix).removesuffix(ESTIMATED_SUFFIX)
+        if not reg_entry.unique_id.startswith(prefix):
+            continue  # not a per-device sensor (e.g. Unexplained Power)
+        tracked = reg_entry.unique_id.removeprefix(prefix)
+        for suffix in DEVICE_SUFFIXES:
+            if tracked.endswith(suffix) and "." in tracked.removesuffix(suffix):
+                tracked = tracked.removesuffix(suffix)
+                break
         state = hass.states.get(tracked)
         if coordinator.is_tracked_by_registry(tracked) and (
             state is None or not is_group_state(state)
@@ -219,6 +247,18 @@ class PowerLearnerSensor(_WattHoundSensor):
             ATTR_DIRTY_COUNT: stats.dirty_count,
             ATTR_LAST_CLEAN: stats.last_clean_ts,
             "tracked_entity": self._tracked_entity_id,
+            **self._phase_attributes(),
+        }
+
+    def _phase_attributes(self) -> dict[str, Any]:
+        """Phase (L1, L2, ...) with one power sensor per phase, else nothing."""
+        sensors = self._coordinator.power_sensors
+        if len(sensors) < 2:
+            return {}
+        phase = self._coordinator.phase_of(self._tracked_entity_id)
+        return {
+            ATTR_PHASE: f"L{sensors.index(phase) + 1}" if phase else None,
+            ATTR_PHASE_SENSOR: phase,
         }
 
 
@@ -262,3 +302,123 @@ class EstimatedPowerSensor(_WattHoundSensor):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {"tracked_entity": self._tracked_entity_id}
+
+
+class _UsageSensor(_WattHoundSensor):
+    """Base for sensors fed by the coordinator's on-time/energy accounting."""
+
+    _attr_state_class = SensorStateClass.TOTAL_INCREASING
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        self.async_on_remove(
+            self._coordinator.register_usage_callback(
+                self._tracked_entity_id, self.async_write_ha_state
+            )
+        )
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {"tracked_entity": self._tracked_entity_id}
+
+
+class EstimatedEnergySensor(_UsageSensor):
+    """Energy in kWh at the learned power: add it to the Energy Dashboard."""
+
+    _attr_name = "Estimated Energy"
+    _attr_icon = "mdi:lightning-bolt"
+    _attr_device_class = SensorDeviceClass.ENERGY
+    _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
+    _attr_suggested_display_precision = 3
+
+    def __init__(self, coordinator: PowerLearnerCoordinator, tracked_entity_id: str) -> None:
+        super().__init__(coordinator, tracked_entity_id)
+        self._attr_unique_id = f"{DOMAIN}_{tracked_entity_id}{ENERGY_SUFFIX}"
+
+    @property
+    def native_value(self) -> float:
+        stats = self._coordinator.get_stats(self._tracked_entity_id)
+        return 0.0 if stats is None else round(stats.energy_wh / 1000, 5)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        stats = self._coordinator.get_stats(self._tracked_entity_id)
+        pending = 0.0 if stats is None else stats.unpriced_seconds / 3600
+        # On-time not in the energy yet because no power has been learned
+        return {**super().extra_state_attributes, "uncounted_hours": round(pending, 2)}
+
+
+class OnTimeSensor(_UsageSensor):
+    """Total hours the light/switch was on."""
+
+    _attr_name = "On Time"
+    _attr_icon = "mdi:timer-outline"
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.HOURS
+    _attr_suggested_display_precision = 2
+
+    def __init__(self, coordinator: PowerLearnerCoordinator, tracked_entity_id: str) -> None:
+        super().__init__(coordinator, tracked_entity_id)
+        self._attr_unique_id = f"{DOMAIN}_{tracked_entity_id}{ON_TIME_SUFFIX}"
+
+    @property
+    def native_value(self) -> float:
+        stats = self._coordinator.get_stats(self._tracked_entity_id)
+        return 0.0 if stats is None else round(stats.on_seconds / 3600, 4)
+
+
+class UnexplainedPowerSensor(SensorEntity):
+    """House power minus the learned power of all devices that are on.
+
+    Shows how much consumption WattHound cannot assign yet (standby, fridge,
+    devices still learning or not tracked).
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "Unexplained Power"
+    _attr_icon = "mdi:help-circle-outline"
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_suggested_display_precision = 0
+    _attr_should_poll = False
+
+    def __init__(self, coordinator: PowerLearnerCoordinator, entry: ConfigEntry) -> None:
+        self._coordinator = coordinator
+        # No "watt_hound_" prefix: not a per-device sensor
+        self._attr_unique_id = f"{entry.entry_id}_unexplained_power"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="WattHound",
+            manufacturer="WattHound",
+            model="Household overview",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        @callback
+        def _update(*_: Any) -> None:
+            self.async_write_ha_state()
+
+        self.async_on_remove(self._coordinator.register_update_callback(_update))
+        self.async_on_remove(self._coordinator.register_usage_callback(ALL, _update))
+        self.async_on_remove(
+            async_track_state_change_event(
+                self.hass, self._coordinator.power_sensors, _update
+            )
+        )
+
+    @property
+    def native_value(self) -> Optional[float]:
+        house = self._coordinator.house_power()
+        if house is None:
+            return None
+        return round(max(house - self._coordinator.explained_power(), 0.0), 1)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        house = self._coordinator.house_power()
+        return {
+            "house_power": None if house is None else round(house, 1),
+            "explained_power": round(self._coordinator.explained_power(), 1),
+        }

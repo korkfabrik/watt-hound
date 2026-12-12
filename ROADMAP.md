@@ -1,16 +1,9 @@
 # WattHound – Roadmap
 
-## v0.2 – Phase-aware measurement
-- Config Flow: optional L1 / L2 / L3 sensor inputs
-- Auto-detect which phase a device lives on from its first clean measurement
-- Phase-scoped dirty detection: two devices on *different* phases switching simultaneously are both treated as clean
-- Measure delta per phase instead of total house power → less noise from unrelated phases
-- Store phase assignment per device in persistent storage
-
-## v0.3 – Energy Dashboard integration
-- Automatically create a Riemann sum (integration) sensor for each learned device
-- Sensors get `device_class: energy` and `state_class: total_increasing`
-- No manual YAML required to appear in the Energy Dashboard
+## Done in 0.2.0
+- Phase-aware measurement: one power sensor per phase (e.g. Shelly 3EM), phase detection per device, phase-scoped dirty detection
+- Energy (kWh) and on-time sensor per device, ready for the Energy Dashboard without YAML
+- Unexplained Power sensor: house power minus all learned devices that are on
 
 ## v0.4 – Dimmer / brightness awareness
 - Track brightness level at time of switch event

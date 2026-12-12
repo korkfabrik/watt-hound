@@ -14,11 +14,19 @@ No manual configuration per device. No fixed profiles. It learns from your actua
 2. After a configurable delay (default 4 s), it reads the power again and computes the delta.
 3. If no other devices switched within the **clean window**, the measurement is stored as a clean sample.
 4. A Bayesian-inspired rolling estimator computes the best estimate from the clean samples.
-5. Once enough clean samples exist, a virtual power sensor becomes available for the Energy Dashboard.
+5. Once enough clean samples exist, the device's power, energy and on-time sensors have values, ready for the Energy Dashboard.
 
 ### Dirty detection
 
 If two devices switch within the clean window of each other, both measurements are marked **dirty** and discarded. This prevents overlap contamination. Over time, every device will accumulate enough clean measurements.
+
+### One sensor per phase
+
+With one power sensor per phase (e.g. a Shelly 3EM), WattHound adds them up and reads the change per phase:
+
+- Each device learns which phase it is on (attribute `phase`: L1, L2, L3).
+- Once both phases are known, two devices on **different phases** may switch at the same time: both measurements count.
+- Loads that change on other phases at the same moment (fridge, pump) do not disturb the measurement.
 
 ---
 
@@ -28,7 +36,7 @@ Any Home Assistant sensor entity with a numeric power reading in W or kW works:
 
 | Meter | Notes |
 |---|---|
-| Shelly 3EM | Reports every ~2 s → use measure delay ≥ 4 s |
+| Shelly 3EM | Select its three phase power sensors. Reports every ~2 s → measure delay ≥ 4 s |
 | Shelly EM | Same as above |
 | Tibber Pulse | Depends on firmware/reporting interval |
 | SML Lesekopf (HICHI, etc.) | Usually 1–2 s → delay 3–4 s |
@@ -65,8 +73,8 @@ Go to **Settings → Devices & services → Add integration → WattHound**.
 
 The setup wizard has three steps:
 
-**Step 1 – Power sensor**
-Select the entity that provides your total house consumption in Watts.
+**Step 1 – Power sensor(s)**
+Select the sensor with your total house consumption, or one power sensor per phase (e.g. the three of a Shelly 3EM). No separate sum sensor is needed.
 
 **Step 2 – Timing**
 
@@ -78,20 +86,28 @@ Select the entity that provides your total house consumption in Watts.
 | Max samples | 30 | Rolling window size |
 
 **Step 3 – Tracking**
-Choose to track lights, switches, or both. Exclude devices with their own power meters.
+Choose to track lights, switches, or both. Devices with their own power sensor are skipped automatically; exclude others you do not want.
 
-Settings can be changed later via the integration's **Configure** button.
+Settings can be changed later via the integration's **Configure** button, including the power sensors: you can switch from a total sensor to one sensor per phase without losing learned values.
 
 ---
 
 ## Entities
 
-For each tracked device, two sensors are created. They belong to a WattHound device (manufacturer "WattHound") named after the light or switch. Example for `light.kitchen`:
+For each tracked device, four sensors are created. They belong to a WattHound device (manufacturer "WattHound") named after the light or switch. Example for `light.kitchen`:
 
 | Sensor | State |
 |---|---|
 | `sensor.kitchen_learned_power` | Learned power draw in W, whether the light is on or off (`unknown` until min_samples reached) |
-| `sensor.kitchen_estimated_power` | Learned power while the light is on, `0` while it is off. Use this one for energy. |
+| `sensor.kitchen_estimated_power` | Learned power while the light is on, `0` while it is off |
+| `sensor.kitchen_estimated_energy` | Energy in kWh at the learned power. **Add this one to the Energy Dashboard.** |
+| `sensor.kitchen_on_time` | Hours the light was on in total |
+
+One more sensor belongs to the device **WattHound**:
+
+| Sensor | State |
+|---|---|
+| `sensor.watthound_unexplained_power` | House power minus the learned power of all devices that are on: what WattHound cannot assign yet (standby, fridge, devices still learning). Attributes `house_power`, `explained_power`. |
 
 Attributes of the *Learned Power* sensor:
 
@@ -101,6 +117,9 @@ Attributes of the *Learned Power* sensor:
 - `off_delta_avg` – average measured delta on turn-off
 - `dirty_count` – number of discarded dirty measurements
 - `last_clean_measurement` – timestamp of last good sample
+- `phase`, `phase_sensor` – phase the device is on (only with one power sensor per phase; `null` until known)
+
+On-time is counted from the start, also before a device has a learned value. Once the value is known, that earlier on-time is added to the energy (attribute `uncounted_hours` shows how much is still waiting). Energy and on-time survive restarts.
 
 **Not tracked automatically:** configuration and diagnostic switches (child lock, LED indicator, "do not disturb", ...), hidden or disabled entities (e.g. a switch shown as a light via *Change device type*), groups (light/switch groups, Hue rooms and zones) and lights/switches whose device already has its own power sensor (Shelly Plug, Shelly 1PM, ...). Sensors that earlier versions created for these are removed.
 
@@ -112,25 +131,16 @@ Attributes of the *Learned Power* sensor:
 
 ## Energy Dashboard
 
-To add a device to the Energy Dashboard, wrap its **Estimated Power** sensor in an integration (Riemann sum) sensor. Do not use the *Learned Power* sensor here: it keeps its value while the device is off, so the energy would be counted around the clock.
+Add the **Estimated Energy** sensors under **Settings → Energy → Individual devices**. No helper or YAML is needed.
 
-```yaml
-sensor:
-  - platform: integration
-    name: "Wohnzimmer Decke Energy"
-    source: sensor.wohnzimmer_decke_estimated_power
-    unit_prefix: k
-    method: left
-```
-
-Then add the resulting `kWh` sensor under **Settings → Energy → Individual devices**.
+The energy is an estimate: the learned power times the on-time. Do not use the *Learned Power* sensor for energy: it keeps its value while the device is off.
 
 ---
 
 ## Tips
 
 - **First few days**: Many measurements will be dirty. This is normal. Confidence rises as your devices get isolated switch events.
-- **Dimmer devices**: Only off→on and on→off transitions are measured, so the learned value reflects the brightness the light is usually switched at. Brightness changes while on are ignored (see roadmap v0.4).
+- **Dimmer devices**: Only off→on and on→off transitions are measured, so the learned value reflects the brightness the light is usually switched at. Brightness changes while on are ignored (see [roadmap](ROADMAP.md)).
 - **Light groups**: Groups are skipped automatically. Groups that HA cannot recognise as such (e.g. Zigbee2MQTT or deCONZ groups) switch together with their members, so those events are always dirty: exclude them in step 3.
 - **Debugging**: Add `logger: logs: custom_components.watt_hound: debug` to `configuration.yaml` to see every measurement in the log.
 - **Devices with own meters**: Skipped automatically when their device has a power sensor (Shelly Plug, 1PM, ...). Exclude others in step 3: there's no benefit in learning what you already know.

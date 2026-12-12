@@ -34,3 +34,20 @@ ATTR_SAMPLE_COUNT = "sample_count"
 ATTR_CONFIDENCE = "confidence"
 ATTR_LAST_CLEAN = "last_clean_measurement"
 ATTR_DIRTY_COUNT = "dirty_count"
+ATTR_PHASE = "phase"
+ATTR_PHASE_SENSOR = "phase_sensor"
+
+# Usage accounting (energy / on-time): interval for running devices
+USAGE_INTERVAL = 60  # seconds
+
+# Phase detection: votes needed, and share of votes the leading phase needs
+PHASE_MIN_VOTES = 2
+PHASE_MIN_SHARE = 0.6
+
+
+def power_sensors(config: dict) -> list[str]:
+    """Power sensor(s) of an entry: a list since 0.2, a single id before."""
+    value = config.get(CONF_POWER_SENSOR)
+    if isinstance(value, str):
+        return [value]
+    return list(value or [])

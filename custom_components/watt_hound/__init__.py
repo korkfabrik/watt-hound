@@ -61,6 +61,8 @@ async def async_remove_config_entry_device(
     Without the exclusion the device would be recreated on the next start.
     """
     tracked = {ident[1] for ident in device_entry.identifiers if ident[0] == DOMAIN}
+    if entry.entry_id in tracked:
+        return False  # the "WattHound" overview device belongs to the entry itself
     if tracked:
         config = {**entry.data, **entry.options}
         excluded = set(config.get(CONF_EXCLUDED_ENTITIES) or []) | tracked

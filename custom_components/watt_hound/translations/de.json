@@ -2,10 +2,10 @@
   "config": {
     "step": {
       "user": {
-        "title": "WattHound – Leistungssensor",
-        "description": "Wähle den Sensor, der den gesamten Hausverbrauch misst (z. B. Shelly 3EM, Tibber Pulse, SML-Lesekopf). Der Sensorwert muss numerisch und in Watt angegeben sein.",
+        "title": "WattHound – Leistungssensor(en)",
+        "description": "Wähle den Sensor, der den Verbrauch des ganzen Hauses misst (z. B. Tibber Pulse, SML-Lesekopf), oder einen Sensor pro Phase (z. B. die drei Leistungssensoren eines Shelly 3EM). Mehrere Sensoren werden addiert, und WattHound lernt, an welcher Phase jedes Gerät hängt. Die Werte müssen Zahlen in W oder kW sein.",
         "data": {
-          "power_sensor": "Leistungssensor-Entität"
+          "power_sensor": "Leistungssensor(en)"
         }
       },
       "timing": {
@@ -37,7 +37,7 @@
       "sensor_wrong_unit": "Der Sensor muss die Leistung in W oder kW melden."
     },
     "abort": {
-      "already_configured": "WattHound ist für diesen Leistungssensor bereits eingerichtet."
+      "already_configured": "WattHound ist für einen dieser Leistungssensoren bereits eingerichtet."
     }
   },
   "options": {
@@ -45,6 +45,7 @@
       "init": {
         "title": "WattHound – Einstellungen",
         "data": {
+          "power_sensor": "Leistungssensor(en)",
           "measure_delay": "Messverzögerung (Sekunden)",
           "clean_window": "Sauberes Fenster (Sekunden)",
           "min_samples": "Mindestanzahl sauberer Messungen",
@@ -53,7 +54,7 @@
           "track_switches": "Schalter-Entitäten erfassen",
           "excluded_entities": "Ausgeschlossene Entitäten"
         },
-        "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten."
+        "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten. Du kannst zwischen einem Gesamtsensor und einem Sensor pro Phase wechseln."
       }
     },
     "error": {

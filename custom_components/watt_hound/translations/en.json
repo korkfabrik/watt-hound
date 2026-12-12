@@ -2,10 +2,10 @@
   "config": {
     "step": {
       "user": {
-        "title": "WattHound – Power Sensor",
-        "description": "Select the power sensor that measures your total house consumption (e.g. Shelly 3EM, Tibber Pulse, SML reader). The sensor state must be numeric and in Watts.",
+        "title": "WattHound – Power sensor(s)",
+        "description": "Select the sensor that measures your total house consumption (e.g. Tibber Pulse, SML reader), or one sensor per phase (e.g. the three power sensors of a Shelly 3EM). Several sensors are added up, and WattHound learns which phase each device is on. Values must be numeric, in W or kW.",
         "data": {
-          "power_sensor": "Power sensor entity"
+          "power_sensor": "Power sensor(s)"
         }
       },
       "timing": {
@@ -37,7 +37,7 @@
       "sensor_wrong_unit": "Sensor must report power in W or kW."
     },
     "abort": {
-      "already_configured": "WattHound is already configured for this power sensor."
+      "already_configured": "WattHound is already set up for one of these power sensors."
     }
   },
   "options": {
@@ -45,6 +45,7 @@
       "init": {
         "title": "WattHound – Settings",
         "data": {
+          "power_sensor": "Power sensor(s)",
           "measure_delay": "Measure delay (seconds)",
           "clean_window": "Clean window (seconds)",
           "min_samples": "Minimum clean samples",
@@ -53,7 +54,7 @@
           "track_switches": "Track switch entities",
           "excluded_entities": "Excluded entities"
         },
-        "description": "Changes take effect immediately; learned values are kept."
+        "description": "Changes take effect immediately; learned values are kept. You can switch between one total sensor and one sensor per phase."
       }
     },
     "error": {

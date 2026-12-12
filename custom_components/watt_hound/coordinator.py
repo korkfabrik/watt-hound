@@ -2,9 +2,16 @@
 WattHound coordinator.
 
 Listens for state_changed events on light/switch entities, waits
-`measure_delay` seconds, reads the power sensor delta, marks the
-measurement clean or dirty based on the `clean_window`, and updates
-the per-device DeviceStats.
+`measure_delay` seconds, reads the change of the power sensor(s), marks the
+measurement clean or dirty based on the `clean_window`, and updates the
+per-device DeviceStats.
+
+With several power sensors (one per phase, e.g. a Shelly 3EM) the change is
+read per phase. Each device learns which phase it is on; two devices on
+different phases may then switch at the same time without spoiling each
+other's measurement.
+
+It also keeps on-time and energy per device for the usage sensors.
 """
 from __future__ import annotations
 
@@ -16,7 +23,7 @@ from typing import Any, Optional
 from homeassistant.const import EVENT_STATE_CHANGED, STATE_OFF, STATE_ON
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
-from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -26,7 +33,6 @@ from .const import (
     CONF_MAX_SAMPLES,
     CONF_MEASURE_DELAY,
     CONF_MIN_SAMPLES,
-    CONF_POWER_SENSOR,
     CONF_TRACK_LIGHTS,
     CONF_TRACK_SWITCHES,
     DEFAULT_CLEAN_WINDOW,
@@ -35,13 +41,18 @@ from .const import (
     DEFAULT_MIN_SAMPLES,
     MAX_VALID_DELTA,
     MIN_VALID_DELTA,
+    PHASE_MIN_SHARE,
+    PHASE_MIN_VOTES,
     SAVE_DELAY,
     STORAGE_KEY,
     STORAGE_VERSION,
+    USAGE_INTERVAL,
+    power_sensors,
 )
 from .statistics import DeviceStats
 
 _LOGGER = logging.getLogger(__name__)
+
 
 def is_group_state(state: State) -> bool:
     """True for light/switch groups (HA groups, Hue rooms/zones)."""
@@ -49,8 +60,10 @@ def is_group_state(state: State) -> bool:
     return bool(attrs.get("entity_id")) or bool(attrs.get("is_hue_group"))
 
 
-# Pending event: entity_id → (timestamp, power_before, event_type)
-PendingEvent = tuple[datetime, float, str]
+# Pending event: entity_id → (timestamp, power per sensor before, event_type)
+PendingEvent = tuple[datetime, list[float], str]
+
+ALL = "*"  # key for usage listeners that want every device
 
 
 class PowerLearnerCoordinator:
@@ -63,10 +76,12 @@ class PowerLearnerCoordinator:
         self._pending: dict[str, PendingEvent] = {}
         self._timers: dict[str, CALLBACK_TYPE] = {}
         self._recent_events: list[tuple[datetime, str]] = []  # (ts, entity_id)
-        self._unsub_bus: CALLBACK_TYPE | None = None
+        self._on_since: dict[str, datetime] = {}  # running devices
+        self._unsub: list[CALLBACK_TYPE] = []
         self._store: Store = Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}.{entry_id}")
         self._legacy_store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._update_callbacks: set[Callable[[], None]] = set()
+        self._usage_callbacks: dict[str, set[Callable[[], None]]] = {}
         self._new_entity_callback: Callable[[str], None] | None = None
         self._ent_reg = er.async_get(hass)
 
@@ -75,8 +90,8 @@ class PowerLearnerCoordinator:
     # ------------------------------------------------------------------
 
     @property
-    def power_sensor(self) -> str:
-        return self._config[CONF_POWER_SENSOR]
+    def power_sensors(self) -> list[str]:
+        return power_sensors(self._config)
 
     @property
     def measure_delay(self) -> float:
@@ -175,21 +190,42 @@ class PowerLearnerCoordinator:
                 entity_id, event_data.get("new_state")
             )
 
-        self._unsub_bus = self.hass.bus.async_listen(
-            EVENT_STATE_CHANGED, self._handle_state_change, event_filter=_event_filter
+        self._unsub.append(
+            self.hass.bus.async_listen(
+                EVENT_STATE_CHANGED, self._handle_state_change, event_filter=_event_filter
+            )
         )
-        _LOGGER.debug("WattHound coordinator started, tracking: %s", self.tracked_domains)
+        self._unsub.append(
+            async_track_time_interval(
+                self.hass, self._usage_tick, timedelta(seconds=USAGE_INTERVAL)
+            )
+        )
+
+        # Devices that are already on start counting now
+        now = dt_util.utcnow()
+        for domain in self.tracked_domains:
+            for state in self.hass.states.async_all(domain):
+                if state.state == STATE_ON and self.is_tracked(state.entity_id, state):
+                    self._on_since[state.entity_id] = now
+
+        _LOGGER.debug(
+            "WattHound coordinator started, tracking %s, power sensors %s",
+            self.tracked_domains, self.power_sensors,
+        )
 
     async def async_unload(self) -> None:
         """Stop listening and persist data."""
-        if self._unsub_bus is not None:
-            self._unsub_bus()
-            self._unsub_bus = None
+        for unsub in self._unsub:
+            unsub()
+        self._unsub.clear()
         for cancel in self._timers.values():
             cancel()
         self._timers.clear()
         self._pending.clear()
         self._new_entity_callback = None
+        now = dt_util.utcnow()
+        for entity_id in list(self._on_since):
+            self._account_usage(entity_id, now, restart=False)
         await self._store.async_save(self._data_to_save())
 
     # ------------------------------------------------------------------
@@ -201,10 +237,13 @@ class PowerLearnerCoordinator:
         entity_id: str = event.data["entity_id"]
         old_state = event.data.get("old_state")
         new_state = event.data.get("new_state")
+        now = dt_util.utcnow()
 
         # Make sure a sensor exists for every tracked entity we ever see
         if new_state is not None and self._new_entity_callback is not None:
             self._new_entity_callback(entity_id)
+
+        self._track_usage(entity_id, new_state, now)
 
         if old_state is None or new_state is None:
             return
@@ -217,8 +256,6 @@ class PowerLearnerCoordinator:
             event_type = "off"
         else:
             return  # unavailable / unknown / attribute-only changes → ignore
-
-        now = dt_util.utcnow()
 
         # Register in recent-events list (for dirty detection) even if we
         # can't measure this one – it still disturbs other measurements.
@@ -236,7 +273,7 @@ class PowerLearnerCoordinator:
 
         self._pending[entity_id] = (now, power_before, event_type)
         _LOGGER.debug(
-            "Pending: %s %s  power_before=%.1fW  delay=%.1fs",
+            "Pending: %s %s  power_before=%s  delay=%.1fs",
             entity_id, event_type, power_before, self.measure_delay,
         )
 
@@ -262,16 +299,22 @@ class PowerLearnerCoordinator:
         del self._pending[entity_id]
 
         power_after = self._read_power()
-        if power_after is None:
+        if power_after is None or len(power_after) != len(power_before):
             return
 
-        delta = power_after - power_before
-        if event_type == "off":
-            delta = -delta  # we want a positive "how much did it draw"
+        # Change per power sensor, positive = "how much did it draw"
+        sign = -1 if event_type == "off" else 1
+        deltas = [sign * (a - b) for a, b in zip(power_after, power_before)]
 
         stats = self._get_or_create_stats(entity_id)
+        sensors = self.power_sensors
+        phase = self.phase_of(entity_id)
+        strongest = sensors[max(range(len(deltas)), key=deltas.__getitem__)]
+        # Known phase: read only that one, other phases are just noise
+        measured = phase if phase is not None else strongest
+        delta = deltas[sensors.index(measured)]
 
-        if self._is_dirty(entity_id, ts_orig):
+        if self._is_dirty(entity_id, ts_orig, phase):
             stats.add_dirty()
             _LOGGER.debug("%s: dirty event (overlapping switches), skipping", entity_id)
         elif delta < MIN_VALID_DELTA:
@@ -280,26 +323,40 @@ class PowerLearnerCoordinator:
             _LOGGER.debug("%s: delta %.1fW unrealistically large, discarding", entity_id, delta)
         else:
             stats.add_measurement(delta, event_type, trigger_ts)
+            if len(sensors) > 1:
+                stats.add_phase_vote(strongest)
+            # On-time from before the first learned value gets its energy now
+            stats.credit_unpriced(stats.estimated_power(self.min_samples))
             _LOGGER.debug(
-                "%s: clean %s  delta=%.1fW  samples=%d  confidence=%.2f",
-                entity_id, event_type, delta,
+                "%s: clean %s  delta=%.1fW on %s  samples=%d  confidence=%.2f",
+                entity_id, event_type, delta, measured,
                 stats.sample_count, stats.confidence(self.min_samples),
             )
 
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
         self._notify_listeners()
+        self._notify_usage(entity_id)
 
     # ------------------------------------------------------------------
     # Dirty detection
     # ------------------------------------------------------------------
 
-    def _is_dirty(self, entity_id: str, ts: datetime) -> bool:
-        """True if any *other* entity switched within clean_window of ts."""
+    def _is_dirty(self, entity_id: str, ts: datetime, phase: str | None) -> bool:
+        """True if another entity switched within clean_window of ts.
+
+        Once both devices have a known phase, a switch on another phase does
+        not count: it does not show up on this device's phase.
+        """
         for evt_ts, evt_entity in self._recent_events:
             if evt_entity == entity_id:
                 continue
-            if abs((evt_ts - ts).total_seconds()) <= self.clean_window:
-                return True
+            if abs((evt_ts - ts).total_seconds()) > self.clean_window:
+                continue
+            if phase is not None:
+                other_phase = self.phase_of(evt_entity)
+                if other_phase is not None and other_phase != phase:
+                    continue
+            return True
         return False
 
     def _prune_recent_events(self, now: datetime) -> None:
@@ -309,22 +366,88 @@ class PowerLearnerCoordinator:
         cutoff = now - timedelta(seconds=keep)
         self._recent_events = [(t, e) for t, e in self._recent_events if t > cutoff]
 
+    def phase_of(self, entity_id: str) -> str | None:
+        """Power sensor (phase) the device is on, None if unknown or single sensor."""
+        stats = self._stats.get(entity_id)
+        if stats is None:
+            return None
+        return stats.phase(self.power_sensors, PHASE_MIN_VOTES, PHASE_MIN_SHARE)
+
     # ------------------------------------------------------------------
     # Power sensor reading
     # ------------------------------------------------------------------
 
-    def _read_power(self) -> Optional[float]:
-        state = self.hass.states.get(self.power_sensor)
+    def _read_sensor(self, entity_id: str) -> Optional[float]:
+        state = self.hass.states.get(entity_id)
         if state is None:
             return None
         try:
             value = float(state.state)
         except (TypeError, ValueError):
             return None
-        unit = state.attributes.get("unit_of_measurement")
-        if unit == "kW":
+        if state.attributes.get("unit_of_measurement") == "kW":
             value *= 1000
         return value
+
+    def _read_power(self) -> Optional[list[float]]:
+        """Power per sensor in W; None if any of them has no value."""
+        values = [self._read_sensor(s) for s in self.power_sensors]
+        if not values or any(v is None for v in values):
+            return None
+        return values  # type: ignore[return-value]
+
+    def house_power(self) -> Optional[float]:
+        """Total power of all power sensors in W."""
+        values = self._read_power()
+        return None if values is None else sum(values)
+
+    def explained_power(self) -> float:
+        """Sum of the learned power of all tracked devices that are on now."""
+        total = 0.0
+        for entity_id in self._on_since:
+            stats = self._stats.get(entity_id)
+            if stats is not None and (p := stats.estimated_power(self.min_samples)):
+                total += p
+        return total
+
+    # ------------------------------------------------------------------
+    # Usage accounting (on-time, energy)
+    # ------------------------------------------------------------------
+
+    @callback
+    def _track_usage(self, entity_id: str, new_state: State | None, now: datetime) -> None:
+        """Start or stop the on-time clock of a device."""
+        is_on = new_state is not None and new_state.state == STATE_ON
+        running = entity_id in self._on_since
+        if is_on and not running:
+            self._on_since[entity_id] = now
+            self._notify_usage(entity_id)
+        elif not is_on and running:
+            self._account_usage(entity_id, now, restart=False)
+            self._notify_usage(entity_id)
+
+    @callback
+    def _account_usage(self, entity_id: str, now: datetime, *, restart: bool) -> None:
+        """Book the on-time since the last booking at the current learned power."""
+        start = self._on_since.pop(entity_id, None)
+        if start is None:
+            return
+        stats = self._get_or_create_stats(entity_id)
+        stats.add_usage((now - start).total_seconds(), stats.estimated_power(self.min_samples))
+        if restart:
+            self._on_since[entity_id] = now
+        self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
+
+    @callback
+    def _usage_tick(self, now: datetime) -> None:
+        """Book running devices regularly, so energy rises while they are on."""
+        now = dt_util.utcnow()
+        for entity_id in list(self._on_since):
+            self._account_usage(entity_id, now, restart=True)
+            self._notify_usage(entity_id)
+
+    def is_on(self, entity_id: str) -> bool:
+        return entity_id in self._on_since
 
     # ------------------------------------------------------------------
     # Stats management
@@ -356,8 +479,16 @@ class PowerLearnerCoordinator:
     # ------------------------------------------------------------------
 
     def register_update_callback(self, cb: Callable[[], None]) -> Callable[[], None]:
+        """Called when learned values change (any device)."""
         self._update_callbacks.add(cb)
         return lambda: self._update_callbacks.discard(cb)
+
+    def register_usage_callback(
+        self, entity_id: str, cb: Callable[[], None]
+    ) -> Callable[[], None]:
+        """Called when on-time/energy of entity_id changes; ALL for any device."""
+        self._usage_callbacks.setdefault(entity_id, set()).add(cb)
+        return lambda: self._usage_callbacks.get(entity_id, set()).discard(cb)
 
     def _notify_listeners(self) -> None:
         for cb in list(self._update_callbacks):
@@ -365,6 +496,14 @@ class PowerLearnerCoordinator:
                 cb()
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("Error in WattHound update callback")
+
+    def _notify_usage(self, entity_id: str) -> None:
+        for key in (entity_id, ALL):
+            for cb in list(self._usage_callbacks.get(key, ())):
+                try:
+                    cb()
+                except Exception:  # noqa: BLE001
+                    _LOGGER.exception("Error in WattHound usage callback")
 
     # ------------------------------------------------------------------
     # Persistence

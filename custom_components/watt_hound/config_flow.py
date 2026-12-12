@@ -1,7 +1,8 @@
 """
 Config flow for WattHound.
 
-Step 1 – user:     pick the main power sensor
+Step 1 – user:     pick the power sensor(s): one for the whole house, or one
+                   per phase (e.g. the three of a Shelly 3EM), which are added up
 Step 2 – timing:   measure_delay, clean_window, min_samples, max_samples
 Step 3 – tracking: track lights, track switches, excluded entities
 """
@@ -37,6 +38,7 @@ from .const import (
     DEFAULT_MEASURE_DELAY,
     DEFAULT_MIN_SAMPLES,
     DOMAIN,
+    power_sensors,
 )
 
 VALID_UNITS = ("W", "kW")
@@ -118,6 +120,28 @@ def _validate_timing(user_input: dict[str, Any]) -> dict[str, str]:
     return errors
 
 
+def _power_schema(default: list[str] | None = None) -> dict:
+    key = (
+        vol.Required(CONF_POWER_SENSOR)
+        if default is None
+        else vol.Required(CONF_POWER_SENSOR, default=default)
+    )
+    return {
+        key: selector.EntitySelector(
+            selector.EntitySelectorConfig(domain="sensor", multiple=True)
+        )
+    }
+
+
+def _validate_power_sensors(hass: HomeAssistant, sensors: list[str]) -> dict[str, str]:
+    if not sensors:
+        return {CONF_POWER_SENSOR: "sensor_not_found"}
+    for sensor_id in sensors:
+        if (err := _validate_power_sensor(hass, sensor_id)) is not None:
+            return {CONF_POWER_SENSOR: err}
+    return {}
+
+
 def _validate_power_sensor(hass: HomeAssistant, entity_id: str) -> str | None:
     state = hass.states.get(entity_id)
     if state is None:
@@ -153,23 +177,21 @@ class PowerLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            sensor_id = user_input[CONF_POWER_SENSOR]
-            if (err := _validate_power_sensor(self.hass, sensor_id)) is not None:
-                errors[CONF_POWER_SENSOR] = err
-            else:
-                await self.async_set_unique_id(sensor_id)
+            sensors = power_sensors(user_input)
+            errors = _validate_power_sensors(self.hass, sensors)
+            if not errors:
+                # One entry per meter: a sensor may only be used once
+                for entry in self._async_current_entries(include_ignore=False):
+                    if set(sensors) & set(power_sensors({**entry.data, **entry.options})):
+                        return self.async_abort(reason="already_configured")
+                await self.async_set_unique_id(",".join(sorted(sensors)))
                 self._abort_if_unique_id_configured()
-                self._data.update(user_input)
+                self._data[CONF_POWER_SENSOR] = sensors
                 return await self.async_step_timing()
 
-        schema = vol.Schema(
-            {
-                vol.Required(CONF_POWER_SENSOR): selector.EntitySelector(
-                    selector.EntitySelectorConfig(domain="sensor")
-                ),
-            }
+        return self.async_show_form(
+            step_id="user", data_schema=vol.Schema(_power_schema()), errors=errors
         )
-        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
     async def async_step_timing(
         self, user_input: dict[str, Any] | None = None
@@ -193,10 +215,9 @@ class PowerLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         if user_input is not None:
             self._data.update(user_input)
-            return self.async_create_entry(
-                title=f"WattHound ({self._data[CONF_POWER_SENSOR]})",
-                data=self._data,
-            )
+            sensors = self._data[CONF_POWER_SENSOR]
+            title = sensors[0] if len(sensors) == 1 else f"{len(sensors)} phases"
+            return self.async_create_entry(title=f"WattHound ({title})", data=self._data)
 
         return self.async_show_form(
             step_id="tracking", data_schema=vol.Schema(_tracking_schema({}))
@@ -217,7 +238,8 @@ class PowerLearnerOptionsFlow(OptionsFlow):
         errors: dict[str, str] = {}
         if user_input is not None:
             user_input = _normalise(user_input)
-            errors = _validate_timing(user_input)
+            errors = _validate_power_sensors(self.hass, power_sensors(user_input))
+            errors.update(_validate_timing(user_input))
             if not errors:
                 return self.async_create_entry(data=user_input)
 
@@ -225,5 +247,11 @@ class PowerLearnerOptionsFlow(OptionsFlow):
         if user_input is not None:
             current.update(user_input)
 
-        schema = vol.Schema({**_timing_schema(current), **_tracking_schema(current)})
+        schema = vol.Schema(
+            {
+                **_power_schema(power_sensors(current)),
+                **_timing_schema(current),
+                **_tracking_schema(current),
+            }
+        )
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

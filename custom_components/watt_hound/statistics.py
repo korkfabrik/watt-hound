@@ -24,6 +24,12 @@ class DeviceStats:
     dirty_count: int = 0
     last_clean_ts: Optional[str] = None  # ISO string for serialisation
     max_samples: int = 30
+    # Phase detection: clean measurements per power sensor (phase)
+    phase_votes: dict[str, int] = field(default_factory=dict)
+    # Usage: total on-time, energy, and on-time before a value was learned
+    on_seconds: float = 0.0
+    energy_wh: float = 0.0
+    unpriced_seconds: float = 0.0
 
     # ------------------------------------------------------------------
     # Core update
@@ -44,6 +50,51 @@ class DeviceStats:
 
     def add_dirty(self) -> None:
         self.dirty_count += 1
+
+    # ------------------------------------------------------------------
+    # Phase detection
+    # ------------------------------------------------------------------
+
+    def add_phase_vote(self, sensor_id: str) -> None:
+        self.phase_votes[sensor_id] = self.phase_votes.get(sensor_id, 0) + 1
+
+    def phase(
+        self, sensors: list[str], min_votes: int = 2, min_share: float = 0.6
+    ) -> Optional[str]:
+        """The power sensor (phase) this device is on, once the votes agree.
+
+        None with a single power sensor or while undecided.
+        """
+        if len(sensors) < 2:
+            return None
+        votes = {s: n for s, n in self.phase_votes.items() if s in sensors}
+        total = sum(votes.values())
+        if total < min_votes:
+            return None
+        best = max(votes, key=votes.__getitem__)
+        return best if votes[best] / total >= min_share else None
+
+    # ------------------------------------------------------------------
+    # Usage accounting
+    # ------------------------------------------------------------------
+
+    def add_usage(self, seconds: float, power_w: Optional[float]) -> None:
+        """Add on-time; energy at the learned power, or later once it is known."""
+        if seconds <= 0:
+            return
+        self.on_seconds += seconds
+        if power_w is None:
+            self.unpriced_seconds += seconds
+        else:
+            self.energy_wh += power_w * seconds / 3600
+            self.credit_unpriced(power_w)
+
+    def credit_unpriced(self, power_w: Optional[float]) -> None:
+        """Count on-time from before the first learned value, once, at that value."""
+        if power_w is None or self.unpriced_seconds <= 0:
+            return
+        self.energy_wh += power_w * self.unpriced_seconds / 3600
+        self.unpriced_seconds = 0.0
 
     # ------------------------------------------------------------------
     # Derived statistics
@@ -129,6 +180,10 @@ class DeviceStats:
             "dirty_count": self.dirty_count,
             "last_clean_ts": self.last_clean_ts,
             "max_samples": self.max_samples,
+            "phase_votes": self.phase_votes,
+            "on_seconds": round(self.on_seconds, 1),
+            "energy_wh": round(self.energy_wh, 4),
+            "unpriced_seconds": round(self.unpriced_seconds, 1),
         }
 
     @classmethod
@@ -139,4 +194,8 @@ class DeviceStats:
         obj.dirty_count = int(data.get("dirty_count", 0))
         obj.last_clean_ts = data.get("last_clean_ts")
         obj.max_samples = int(data.get("max_samples", 30))
+        obj.phase_votes = {str(k): int(v) for k, v in (data.get("phase_votes") or {}).items()}
+        obj.on_seconds = float(data.get("on_seconds", 0.0))
+        obj.energy_wh = float(data.get("energy_wh", 0.0))
+        obj.unpriced_seconds = float(data.get("unpriced_seconds", 0.0))
         return obj
