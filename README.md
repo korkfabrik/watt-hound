@@ -98,7 +98,11 @@ Attributes of the *Learned Power* sensor:
 - `dirty_count` – number of discarded dirty measurements
 - `last_clean_measurement` – timestamp of last good sample
 
-**Not tracked automatically:** configuration and diagnostic switches (child lock, LED indicator, "do not disturb", ...), hidden or disabled entities (e.g. a switch shown as a light via *Change device type*) and groups (light/switch groups, Hue rooms and zones). Sensors that earlier versions created for these are removed.
+**Not tracked automatically:** configuration and diagnostic switches (child lock, LED indicator, "do not disturb", ...), hidden or disabled entities (e.g. a switch shown as a light via *Change device type*), groups (light/switch groups, Hue rooms and zones) and lights/switches whose device already has its own power sensor (Shelly Plug, Shelly 1PM, ...). Sensors that earlier versions created for these are removed.
+
+**Area:** A new WattHound device is put into the area of its light or switch. An area you set yourself is kept.
+
+**Removing a device:** Open the WattHound device and choose *⋮ → Delete*. Its light or switch is added to the excluded entities, so it does not come back. To track it again, remove it from the list under *Configure*.
 
 ---
 

@@ -6,9 +6,16 @@ import logging
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.storage import Store
 
-from .const import CONF_POWER_SENSOR, DOMAIN, STORAGE_KEY, STORAGE_VERSION
+from .const import (
+    CONF_EXCLUDED_ENTITIES,
+    CONF_POWER_SENSOR,
+    DOMAIN,
+    STORAGE_KEY,
+    STORAGE_VERSION,
+)
 from .coordinator import PowerLearnerCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,6 +51,25 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete learned data when the integration entry is removed."""
     await Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}.{entry.entry_id}").async_remove()
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry
+) -> bool:
+    """Allow deleting a WattHound device; its light/switch gets excluded.
+
+    Without the exclusion the device would be recreated on the next start.
+    """
+    tracked = {ident[1] for ident in device_entry.identifiers if ident[0] == DOMAIN}
+    if tracked:
+        config = {**entry.data, **entry.options}
+        excluded = set(config.get(CONF_EXCLUDED_ENTITIES) or []) | tracked
+        hass.config_entries.async_update_entry(
+            entry,
+            options={**entry.options, CONF_EXCLUDED_ENTITIES: sorted(excluded)},
+        )
+        _LOGGER.info("WattHound: device removed, now excluding %s", ", ".join(sorted(tracked)))
+    return True
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:

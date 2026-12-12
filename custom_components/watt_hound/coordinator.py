@@ -112,8 +112,9 @@ class PowerLearnerCoordinator:
 
         Skipped: other domains, user exclusions, config/diagnostic entities
         (child lock, LED indicator, ...), hidden or disabled entities (e.g. a
-        switch wrapped by "Change device type") and groups, which always switch
-        together with their members.
+        switch wrapped by "Change device type"), entities whose device has its
+        own power sensor, and groups, which always switch together with their
+        members.
         """
         if not self.is_tracked_by_registry(entity_id):
             return False
@@ -129,10 +130,25 @@ class PowerLearnerCoordinator:
         ):
             return False
         entry = self._ent_reg.async_get(entity_id)
-        return entry is None or (
-            entry.entity_category is None
-            and entry.hidden_by is None
-            and entry.disabled_by is None
+        if entry is None:
+            return True
+        if (
+            entry.entity_category is not None
+            or entry.hidden_by is not None
+            or entry.disabled_by is not None
+        ):
+            return False
+        return not self._device_has_power_sensor(entry.device_id)
+
+    def _device_has_power_sensor(self, device_id: str | None) -> bool:
+        """True if the device already measures its own power (Shelly Plug, 1PM, ...)."""
+        if device_id is None:
+            return False
+        return any(
+            e.domain == "sensor"
+            and e.disabled_by is None
+            and (e.device_class or e.original_device_class) == "power"
+            for e in er.async_entries_for_device(self._ent_reg, device_id)
         )
 
     # ------------------------------------------------------------------

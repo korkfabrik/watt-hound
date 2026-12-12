@@ -295,3 +295,74 @@ async def test_excluding_removes_existing_sensors(hass: HomeAssistant) -> None:
     assert ent_reg.async_get("sensor.kitchen_estimated_power") is None
     devices = dr.async_entries_for_config_entry(dr.async_get(hass), entry.entry_id)
     assert not [d for d in devices if (DOMAIN, "light.kitchen") in d.identifiers]
+
+
+def _device_with_entities(hass, *entities):
+    """Create a device of another integration holding the given entities."""
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+
+    other = MockConfigEntry(domain="test")
+    other.add_to_hass(hass)
+    device = dr.async_get(hass).async_get_or_create(
+        config_entry_id=other.entry_id, identifiers={("test", entities[0][2])}, name="Dev"
+    )
+    for domain, object_id, unique_id, device_class in entities:
+        er.async_get(hass).async_get_or_create(
+            domain, "test", unique_id, suggested_object_id=object_id,
+            device_id=device.id, config_entry=other, original_device_class=device_class,
+        )
+    return device
+
+
+async def test_skips_devices_with_own_power_sensor(hass: HomeAssistant) -> None:
+    """A Shelly-Plug-like device measures itself: no WattHound sensors for it."""
+    _device_with_entities(
+        hass,
+        ("switch", "plug", "plug_relay", None),
+        ("sensor", "plug_power", "plug_power", "power"),
+    )
+    _device_with_entities(hass, ("switch", "relay", "relay_only", None))
+    hass.states.async_set("switch.plug", "off")
+    hass.states.async_set("switch.relay", "off")
+    await _setup(hass)
+
+    assert hass.states.get("sensor.plug_learned_power") is None
+    assert hass.states.get("sensor.relay_learned_power") is not None
+
+
+async def test_device_gets_area_of_tracked_entity(hass: HomeAssistant) -> None:
+    from homeassistant.helpers import area_registry as ar, device_registry as dr, entity_registry as er
+
+    area = ar.async_get(hass).async_create("Bad")
+    device = _device_with_entities(hass, ("light", "mirror", "mirror", None))
+    dr.async_get(hass).async_update_device(device.id, area_id=area.id)
+    hass.states.async_set("light.mirror", "off")
+    entry = await _setup(hass)
+
+    # Entity ID without area prefix, device in the area of the light
+    ent = er.async_get(hass).async_get("sensor.mirror_learned_power")
+    assert ent is not None, [e.entity_id for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)]
+    assert dr.async_get(hass).async_get(ent.device_id).area_id == area.id
+
+    # An area chosen by the user is kept after a reload
+    other_area = ar.async_get(hass).async_create("Flur")
+    dr.async_get(hass).async_update_device(ent.device_id, area_id=other_area.id)
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert dr.async_get(hass).async_get(ent.device_id).area_id == other_area.id
+
+
+async def test_deleting_device_excludes_entity(hass: HomeAssistant) -> None:
+    from homeassistant.helpers import device_registry as dr, entity_registry as er
+    from custom_components.watt_hound import async_remove_config_entry_device
+
+    entry = await _setup(hass)
+    ent_reg = er.async_get(hass)
+    device = dr.async_get(hass).async_get(ent_reg.async_get(SENSOR).device_id)
+
+    assert await async_remove_config_entry_device(hass, entry, device)
+    await hass.async_block_till_done()
+    assert "light.kitchen" in entry.options[CONF_EXCLUDED_ENTITIES]
+    assert "switch.excluded" in entry.options[CONF_EXCLUDED_ENTITIES]  # kept
+    assert ent_reg.async_get(SENSOR) is None
+    assert hass.states.get(SENSOR) is None

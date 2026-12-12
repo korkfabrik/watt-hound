@@ -109,6 +109,18 @@ def _async_remove_untracked(
             dev_reg.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
 
 
+def _tracked_area_id(hass: HomeAssistant, entity_id: str) -> str | None:
+    """Area of the light/switch: its own, else the one of its device."""
+    ent = er.async_get(hass).async_get(entity_id)
+    if ent is None:
+        return None
+    if ent.area_id is not None:
+        return ent.area_id
+    if ent.device_id is not None and (dev := dr.async_get(hass).async_get(ent.device_id)):
+        return dev.area_id
+    return None
+
+
 def _friendly_name(hass: HomeAssistant, entity_id: str) -> str:
     state = hass.states.get(entity_id)
     if state is not None and state.name and state.name != entity_id:
@@ -143,6 +155,24 @@ class _WattHoundSensor(SensorEntity):
         self.async_on_remove(
             self._coordinator.register_update_callback(self.async_write_ha_state)
         )
+        self._async_take_area()
+
+    @callback
+    def _async_take_area(self) -> None:
+        """Put a new WattHound device into the area of its light/switch.
+
+        Done after registration on purpose: HA 2026.12 puts the area name in
+        front of entity IDs if the device already has an area when the entity
+        is created ("Bad" + "Bad OG Spiegel" -> sensor.bad_bad_og_spiegel_...).
+        """
+        if self.registry_entry is None or self.registry_entry.device_id is None:
+            return
+        dev_reg = dr.async_get(self.hass)
+        device = dev_reg.async_get(self.registry_entry.device_id)
+        if device is None or device.area_id is not None:
+            return
+        if area_id := _tracked_area_id(self.hass, self._tracked_entity_id):
+            dev_reg.async_update_device(device.id, area_id=area_id)
 
     def _learned_power(self) -> Optional[float]:
         stats = self._coordinator.get_stats(self._tracked_entity_id)
