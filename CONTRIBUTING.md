@@ -2,17 +2,15 @@
 
 ## Development
 
-```bash
-pip install pytest-homeassistant-custom-component
-pytest
-```
-
-To test against a Home Assistant release that is newer than the test plugin (currently 2026.12), install it on top and use the start script:
+WattHound supports Home Assistant 2026.12 and newer. The tests need Python 3.14. The test plugin is not yet built for HA 2026.12, so install HA on top and run the tests through the start script:
 
 ```bash
-pip install pytest-homeassistant-custom-component homeassistant==2026.12.2
+pip install "pytest-homeassistant-custom-component==0.13.375"
+pip install "homeassistant==2026.12.2"
 python scripts/pytest_ha_next.py
 ```
+
+Once a plugin release for HA 2026.12 exists, plain `pytest` works and the start script can go.
 
 ## Releasing
 

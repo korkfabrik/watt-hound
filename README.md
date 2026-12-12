@@ -57,9 +57,7 @@ Any Home Assistant sensor entity with a numeric power reading in W or kW works:
 4. Restart Home Assistant.
 5. **Settings → Devices & services → Add integration → WattHound**
 
-Before Home Assistant 2026.12 the Marketplace was the separate HACS integration; the steps are the same there.
-
-Requires Home Assistant 2024.12 or newer. Tested with 2025.1, 2026.10 and 2026.12.
+Requires Home Assistant 2026.12 or newer.
 
 ### Manual
 

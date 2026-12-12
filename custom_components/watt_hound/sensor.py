@@ -164,9 +164,8 @@ class _WattHoundSensor(SensorEntity):
     _attr_native_unit_of_measurement = UnitOfPower.WATT
     _attr_should_poll = False
     _attr_suggested_display_precision = 1
-    # Entity name is combined with the device name ("Kitchen" + "Learned Power").
-    # This keeps entity IDs like sensor.<name>_learned_power stable from HA
-    # 2024.12 through 2026.12+, where entity IDs are built from device + entity.
+    # Entity name is combined with the device name ("Kitchen" + "Learned
+    # Power"), so entity IDs read sensor.<name>_learned_power.
     _attr_has_entity_name = True
 
     def __init__(self, coordinator: PowerLearnerCoordinator, tracked_entity_id: str) -> None:
