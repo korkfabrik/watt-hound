@@ -1,5 +1,7 @@
 # WattHound
 
+![WattHound – learns what each light and switch draws, from the house meter you already have](https://raw.githubusercontent.com/korkfabrik/watt-hound/main/docs/banner.png)
+
 A Home Assistant custom integration that **automatically learns the power consumption** of your lights and switches by watching a whole-house power meter and correlating it with switch events.
 
 No manual configuration per device. No fixed profiles. It learns from your actual wiring.
