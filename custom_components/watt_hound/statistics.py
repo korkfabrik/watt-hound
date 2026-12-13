@@ -113,13 +113,20 @@ class DeviceStats:
     # ------------------------------------------------------------------
 
     def _expected(self, level: Optional[float], min_samples: int) -> Optional[float]:
-        """Learned value a new measurement can be compared with, if reliable."""
+        """Learned value a new measurement can be compared with, if reliable.
+
+        Dimmable lights are only compared with measurements of the same
+        brightness range. Values from before 0.3.0 have no brightness: they
+        mix all levels, so they are never used to judge a dimmable light.
+        """
+        if level is not None:
+            values = self.level_deltas.get(str(bucket_of(level)), [])
+            if len(values) < 2 * min_samples:
+                return None
+            return self.trimmed_mean(values)
         if self.sample_count < 2 * min_samples:
             return None
-        if level is not None and self.level_deltas:
-            if str(bucket_of(level)) not in self.level_deltas:
-                return None  # interpolated range: not reliable enough to judge
-        return self.power_at(level, min_samples)
+        return self.estimated_power(min_samples)
 
     def observe(
         self,

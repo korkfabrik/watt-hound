@@ -188,3 +188,28 @@ def test_dimmed_range_without_measurements_is_no_change() -> None:
     stats.observe(30.0, "on", now, level=1.0)
     assert stats.observe(31.0, "on", now, level=1.0) == (60.0, 30.0)
     assert stats.power_at(1.0) == 30.0  # median of 30, 30, 31
+
+
+def test_dimmer_learned_before_brightness_is_no_change() -> None:
+    """Reported: a dimmable light learned before 0.3.0 (average 14.7 W, no
+    brightness stored) was taken as changed after three measurements at full
+    brightness (28.8 W)."""
+    from datetime import datetime
+
+    from custom_components.watt_hound.statistics import DeviceStats
+
+    stats = DeviceStats(entity_id="light.flur_og")
+    now = datetime(2026, 1, 1)
+    for value in (6.0, 28.9, 9.5, 14.7, 28.5, 7.2, 14.9, 12.1):
+        stats.add_measurement(value, "on", now)  # old data: no level
+    for _ in range(4):
+        assert stats.observe(28.8, "on", now, level=1.0) is None
+    assert stats.level_deltas == {"3": [28.8] * 4}
+    assert stats.power_at(1.0) == 28.8
+
+    # Once the range has enough own measurements, a real change is found
+    for _ in range(2):
+        stats.observe(28.8, "on", now, level=1.0)
+    stats.observe(12.0, "on", now, level=1.0)
+    stats.observe(12.0, "on", now, level=1.0)
+    assert stats.observe(12.2, "on", now, level=1.0) == (28.8, 12.0)

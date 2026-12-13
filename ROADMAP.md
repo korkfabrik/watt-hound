@@ -19,6 +19,9 @@
 - Changed devices: three consistent clean measurements far off the learned value replace it; notification and `watt_hound_power_changed` event
 - Accuracy check: optionally learn devices with their own power sensor too, compare (attributes, Accuracy sensor) and give timing hints
 
+## Done in 0.5.1
+- Fix: dimmable lights learned before 0.3.0 were reported as changed (their old average was compared with one brightness range)
+
 ## Next – PowerCalc seed values
 - On first setup, check if PowerCalc is installed
 - If a PowerCalc estimate exists for a device, use it as the Bayesian prior (starting value before real measurements exist)
