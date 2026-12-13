@@ -82,12 +82,61 @@ PendingEvent = tuple[datetime, list[float], str, float | None]
 ALL = "*"  # key for usage listeners that want every device
 
 
+def read_deltas(
+    deltas: list[float], sensors: list[str], phase: str | None
+) -> tuple[str, float, str]:
+    """(sensor measured, its delta, strongest sensor) for one switch event.
+
+    With a known phase only that phase is read; other phases are just noise.
+    """
+    strongest = sensors[max(range(len(deltas)), key=deltas.__getitem__)]
+    measured = phase if phase is not None else strongest
+    return measured, deltas[sensors.index(measured)], strongest
+
+
+def overlaps(
+    entity_id: str,
+    ts: datetime,
+    phase: str | None,
+    events: list[tuple[datetime, str]],
+    clean_window: float,
+    phase_of: Callable[[str], str | None],
+) -> bool:
+    """True if another device switched within clean_window of ts.
+
+    Once both devices have a known phase, a switch on another phase does not
+    count: it does not show up on this device's phase.
+    """
+    for evt_ts, evt_entity in events:
+        if evt_entity == entity_id:
+            continue
+        if abs((evt_ts - ts).total_seconds()) > clean_window:
+            continue
+        if phase is not None:
+            other_phase = phase_of(evt_entity)
+            if other_phase is not None and other_phase != phase:
+                continue
+        return True
+    return False
+
+
 class PowerLearnerCoordinator:
     """Central coordinator for one config entry."""
 
-    def __init__(self, hass: HomeAssistant, entry_id: str, config: dict) -> None:
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        entry_id: str,
+        config: dict,
+        created_at: datetime | None = None,
+    ) -> None:
         self.hass = hass
         self._config = config
+        # Learning from history covers only the time before this; it moves back
+        # with every history run, so no event is ever counted twice.
+        self.history_start: datetime = created_at or dt_util.utcnow()
+        self.is_new = False  # nothing stored yet: first start of this entry
+        self.history_running = False
         self._stats: dict[str, DeviceStats] = {}
         self._pending: dict[str, PendingEvent] = {}
         self._timers: dict[str, CALLBACK_TYPE] = {}
@@ -337,10 +386,7 @@ class PowerLearnerCoordinator:
         stats = self._get_or_create_stats(entity_id)
         sensors = self.power_sensors
         phase = self.phase_of(entity_id)
-        strongest = sensors[max(range(len(deltas)), key=deltas.__getitem__)]
-        # Known phase: read only that one, other phases are just noise
-        measured = phase if phase is not None else strongest
-        delta = deltas[sensors.index(measured)]
+        measured, delta, strongest = read_deltas(deltas, sensors, phase)
 
         if self._is_dirty(entity_id, ts_orig, phase):
             stats.add_dirty()
@@ -376,22 +422,10 @@ class PowerLearnerCoordinator:
     # ------------------------------------------------------------------
 
     def _is_dirty(self, entity_id: str, ts: datetime, phase: str | None) -> bool:
-        """True if another entity switched within clean_window of ts.
-
-        Once both devices have a known phase, a switch on another phase does
-        not count: it does not show up on this device's phase.
-        """
-        for evt_ts, evt_entity in self._recent_events:
-            if evt_entity == entity_id:
-                continue
-            if abs((evt_ts - ts).total_seconds()) > self.clean_window:
-                continue
-            if phase is not None:
-                other_phase = self.phase_of(evt_entity)
-                if other_phase is not None and other_phase != phase:
-                    continue
-            return True
-        return False
+        """True if another entity switched within clean_window of ts."""
+        return overlaps(
+            entity_id, ts, phase, self._recent_events, self.clean_window, self.phase_of
+        )
 
     def _prune_recent_events(self, now: datetime) -> None:
         # Keep enough history: an event may be finalised measure_delay after it
@@ -521,6 +555,37 @@ class PowerLearnerCoordinator:
         entities.update(self._stats)
         return sorted(e for e in entities if self.is_tracked(e))
 
+    def merge_history(
+        self, learned: dict[str, DeviceStats], usage: dict[str, list[tuple[float, float | None]]],
+        start: datetime,
+    ) -> None:
+        """Add what was learned from history in front of the live data.
+
+        History is older than every live measurement, so it goes first in the
+        rolling window and is the first to drop out.
+        """
+        for entity_id, hist in learned.items():
+            stats = self._get_or_create_stats(entity_id)
+            stats.on_deltas[:0] = hist.on_deltas
+            stats.off_deltas[:0] = hist.off_deltas
+            for bucket, values in hist.level_deltas.items():
+                stats.level_deltas.setdefault(bucket, [])[:0] = values
+            for sensor, votes in hist.phase_votes.items():
+                stats.phase_votes[sensor] = stats.phase_votes.get(sensor, 0) + votes
+            stats.dirty_count += hist.dirty_count
+            if stats.last_clean_ts is None:
+                stats.last_clean_ts = hist.last_clean_ts
+            stats.trim()
+        for entity_id, periods in usage.items():
+            stats = self._get_or_create_stats(entity_id)
+            for seconds, level in periods:
+                stats.add_usage(seconds, stats.power_at(level, self.min_samples))
+        self.history_start = min(self.history_start, start)
+        self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
+        self._notify_listeners()
+        for entity_id in set(learned) | set(usage):
+            self._notify_usage(entity_id)
+
     def set_new_entity_callback(self, cb: Callable[[str], None] | None) -> None:
         self._new_entity_callback = cb
 
@@ -564,6 +629,9 @@ class PowerLearnerCoordinator:
         if data is None:
             # Migrate from pre-0.1.1 shared storage file
             data = await self._legacy_store.async_load()
+        self.is_new = data is None
+        if data and (start := dt_util.parse_datetime(data.get("history_start") or "")):
+            self.history_start = start
         if data and "devices" in data:
             for item in data["devices"]:
                 try:
@@ -575,6 +643,13 @@ class PowerLearnerCoordinator:
                     _LOGGER.warning("Could not restore stats for %s: %s", item, exc)
         _LOGGER.debug("Loaded %d device stats from storage", len(self._stats))
 
+    async def async_save(self) -> None:
+        """Write the learned data now."""
+        await self._store.async_save(self._data_to_save())
+
     @callback
     def _data_to_save(self) -> dict:
-        return {"devices": [s.to_dict() for s in self._stats.values()]}
+        return {
+            "devices": [s.to_dict() for s in self._stats.values()],
+            "history_start": self.history_start.isoformat(),
+        }

@@ -10,12 +10,14 @@ CONF_MAX_SAMPLES = "max_samples"
 CONF_TRACK_LIGHTS = "track_lights"
 CONF_TRACK_SWITCHES = "track_switches"
 CONF_EXCLUDED_ENTITIES = "excluded_entities"
+CONF_HISTORY_DAYS = "history_days"
 
 # Defaults – tuned for a Shelly 3EM reporting every ~2s
 DEFAULT_MEASURE_DELAY = 4       # seconds to wait before sampling after a switch event
 DEFAULT_CLEAN_WINDOW = 6        # seconds – no other events allowed within this window
 DEFAULT_MIN_SAMPLES = 3         # minimum clean measurements before exposing a value
 DEFAULT_MAX_SAMPLES = 30        # rolling window size for the estimator
+DEFAULT_HISTORY_DAYS = 30       # how far back "Learn from history" reads
 
 # Plausibility limits for a single measured delta (W)
 MIN_VALID_DELTA = 0.5

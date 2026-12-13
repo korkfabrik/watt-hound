@@ -11,6 +11,9 @@
 ## Done in 0.3.0
 - Dimmable lights: power learned per brightness range (0–25/25–50/50–75/75–100 %), estimate and energy follow the current brightness, dimming counts as a disturbance for other measurements
 
+## Done in 0.4.0
+- History bootstrap: on first setup, switch events and meter readings from the recorder are replayed with the live rules (clean/dirty, phases, brightness); on-time and energy too. "Learn from history" button for later runs, lookback in the options. Only the time before setup is read, so nothing is counted twice.
+
 ## v0.5 – PowerCalc seed values
 - On first setup, check if PowerCalc is installed
 - If a PowerCalc estimate exists for a device, use it as the Bayesian prior (starting value before real measurements exist)
@@ -20,13 +23,6 @@
 - For devices that *do* have their own power sensor (e.g. Shelly plug), compare WattHound's estimate against real readings
 - Surface accuracy score in sensor attributes
 - Use validated devices to calibrate the measurement timing for that specific installation
-
-## v0.7 – History Bootstrap
-- On first start (or via a "Learn from history" button in the UI), query HA's recorder history for the last X days
-- Correlate all past switch events with surrounding power sensor values
-- Run the same clean/dirty detection logic retroactively
-- Pre-warm the Bayesian estimator → devices have 50+ samples from day one instead of starting cold
-- Configurable lookback window (default: 30 days)
 
 ## v0.8 – WattHound Analyst (MCP)
 - Separate standalone MCP server (~100 lines Python) that exposes HA history data as a tool

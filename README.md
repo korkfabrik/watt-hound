@@ -38,6 +38,14 @@ For lights with a brightness, WattHound stores the brightness with every measure
 
 Turn dimmable lights on at different brightness levels now and then, so every range gets its own measurements.
 
+### Learning from history
+
+Home Assistant's recorder already holds your switch events and meter readings. On first setup, WattHound replays them with the same rules as live measuring (clean/dirty, phases, brightness), so devices often have values on day one. On-time and energy from that time are added too. A notification reports what was learned.
+
+- How far back: **History lookback** under *Configure* (default 30 days). The recorder keeps 10 days unless you changed `purge_keep_days`.
+- Run it again with the **Learn from history** button on the *WattHound* device, e.g. after raising the lookback.
+- Only the time before WattHound was set up is read, and every run continues further back. No switch event and no on-time is counted twice.
+
 ---
 
 ## Supported meters
@@ -96,7 +104,7 @@ Select the sensor with your total house consumption, or one power sensor per pha
 **Step 3 – Tracking**
 Choose to track lights, switches, or both. Devices with their own power sensor are skipped automatically; exclude others you do not want.
 
-Settings can be changed later via the integration's **Configure** button, including the power sensors: you can switch from a total sensor to one sensor per phase without losing learned values.
+Settings can be changed later via the integration's **Configure** button, including the power sensors: you can switch from a total sensor to one sensor per phase without losing learned values. *Configure* also has the **History lookback** for learning from history.
 
 ---
 
@@ -111,11 +119,12 @@ For each tracked device, four sensors are created. They belong to a WattHound de
 | `sensor.kitchen_estimated_energy` | Energy in kWh at the learned power. **Add this one to the Energy Dashboard.** |
 | `sensor.kitchen_on_time` | Hours the light was on in total |
 
-One more sensor belongs to the device **WattHound**:
+The device **WattHound** has one more sensor and a button:
 
-| Sensor | State |
+| Entity | State |
 |---|---|
 | `sensor.watthound_unexplained_power` | House power minus the learned power of all devices that are on: what WattHound cannot assign yet (standby, fridge, devices still learning). Attributes `house_power`, `explained_power`. |
+| `button.watthound_learn_from_history` | Learn from the recorder history (see [Learning from history](#learning-from-history)) |
 
 Attributes of the *Learned Power* sensor:
 
@@ -167,8 +176,8 @@ The cards find all WattHound sensors on their own. Only the two *Unexplained pow
 
 ## Tips
 
-- **First few days**: Many measurements will be dirty. This is normal. Confidence rises as your devices get isolated switch events.
-- **Dimmer devices**: Only off→on and on→off transitions are measured, so the learned value reflects the brightness the light is usually switched at. Brightness changes while on are ignored (see [roadmap](ROADMAP.md)).
+- **First few days**: Many measurements will be dirty. This is normal. Confidence rises as your devices get isolated switch events. Learning from history gives a head start.
+- **Dimmer devices**: Only off→on and on→off transitions are measured, at the brightness the light is switched at. Dimming while on is not measured itself; the estimate follows it using the per-range values.
 - **Light groups**: Groups are skipped automatically. Groups that HA cannot recognise as such (e.g. Zigbee2MQTT or deCONZ groups) switch together with their members, so those events are always dirty: exclude them in step 3.
 - **Debugging**: Add `logger: logs: custom_components.watt_hound: debug` to `configuration.yaml` to see every measurement in the log.
 - **Devices with own meters**: Skipped automatically when their device has a power sensor (Shelly Plug, 1PM, ...). Exclude others in step 3: there's no benefit in learning what you already know.

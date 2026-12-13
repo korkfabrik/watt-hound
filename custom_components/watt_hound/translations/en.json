@@ -52,9 +52,13 @@
           "max_samples": "Maximum stored samples",
           "track_lights": "Track light entities",
           "track_switches": "Track switch entities",
-          "excluded_entities": "Excluded entities"
+          "excluded_entities": "Excluded entities",
+          "history_days": "History lookback (days)"
         },
-        "description": "Changes take effect immediately; learned values are kept. You can switch between one total sensor and one sensor per phase."
+        "description": "Changes take effect immediately; learned values are kept. You can switch between one total sensor and one sensor per phase.",
+        "data_description": {
+          "history_days": "How far back the \"Learn from history\" button on the WattHound device reads. Only the time before WattHound was set up is read, so nothing is counted twice."
+        }
       }
     },
     "error": {

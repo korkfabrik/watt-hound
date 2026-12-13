@@ -641,3 +641,17 @@ async def test_options_reject_bad_power_sensor(hass: HomeAssistant) -> None:
     )
     assert result["type"] is FlowResultType.FORM
     assert result["errors"] == {CONF_POWER_SENSOR: "sensor_not_found"}
+
+
+async def test_history_without_recorder(hass: HomeAssistant) -> None:
+    from homeassistant.components.persistent_notification.helpers import (
+        _async_get_or_create_notifications,
+    )
+
+    await _setup(hass)
+    await hass.services.async_call(
+        "button", "press", {"entity_id": "button.watthound_learn_from_history"}, blocking=True
+    )
+    await hass.async_block_till_done()
+    note = _async_get_or_create_notifications(hass)["watt_hound_history"]
+    assert "needs the recorder" in note["message"]

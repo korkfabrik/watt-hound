@@ -3,24 +3,29 @@ from __future__ import annotations
 
 import logging
 
+from homeassistant.components import persistent_notification
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
 
 from .const import (
     CONF_EXCLUDED_ENTITIES,
+    CONF_HISTORY_DAYS,
     CONF_POWER_SENSOR,
+    DEFAULT_HISTORY_DAYS,
     DOMAIN,
     STORAGE_KEY,
     STORAGE_VERSION,
 )
 from .coordinator import PowerLearnerCoordinator
+from .history import HistoryResult, async_learn_from_history
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -28,12 +33,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     # Options override data after re-configuration
     config = {**entry.data, **entry.options}
 
-    coordinator = PowerLearnerCoordinator(hass, entry.entry_id, config)
+    coordinator = PowerLearnerCoordinator(
+        hass, entry.entry_id, config, created_at=entry.created_at
+    )
     await coordinator.async_setup()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+
+    if coordinator.is_new:
+        # First start: learn from what the recorder already has
+
+        @callback
+        def _learn_on_start(_hass: HomeAssistant) -> None:
+            async_start_history(hass, entry, manual=False)
+
+        entry.async_on_unload(async_at_started(hass, _learn_on_start))
 
     _LOGGER.info("WattHound loaded for %s", config.get(CONF_POWER_SENSOR))
     return True
@@ -72,6 +88,43 @@ async def async_remove_config_entry_device(
         )
         _LOGGER.info("WattHound: device removed, now excluding %s", ", ".join(sorted(tracked)))
     return True
+
+
+@callback
+def async_start_history(hass: HomeAssistant, entry: ConfigEntry, *, manual: bool) -> None:
+    """Learn from the recorder history in the background."""
+    coordinator: PowerLearnerCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is None or coordinator.history_running:
+        return
+    days = int({**entry.data, **entry.options}.get(CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS))
+    coordinator.history_running = True
+
+    async def _run() -> None:
+        try:
+            result = await async_learn_from_history(coordinator, days)
+        finally:
+            coordinator.history_running = False
+        if manual or result.events:
+            persistent_notification.async_create(
+                hass, _history_message(result, days), "WattHound", f"{DOMAIN}_history"
+            )
+
+    entry.async_create_task(hass, _run(), f"{DOMAIN} learn from history")
+
+
+def _history_message(result: HistoryResult, days: int) -> str:
+    if result.error == "recorder_not_loaded":
+        return "Learning from history needs the recorder, which is not loaded."
+    if result.start is None:
+        return (
+            f"No history found in the last {days} days before WattHound was set up. "
+            "Raise *History lookback* under Configure to read further back."
+        )
+    return (
+        f"Learned from the history since {result.start:%Y-%m-%d}: "
+        f"{result.events} switch events, {result.clean} clean measurements, "
+        f"{result.dirty} dirty. {result.on_hours} hours of on-time added to the energy."
+    )
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:

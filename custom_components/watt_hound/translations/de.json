@@ -52,9 +52,13 @@
           "max_samples": "Maximale gespeicherte Messungen",
           "track_lights": "Licht-Entitäten erfassen",
           "track_switches": "Schalter-Entitäten erfassen",
-          "excluded_entities": "Ausgeschlossene Entitäten"
+          "excluded_entities": "Ausgeschlossene Entitäten",
+          "history_days": "Verlauf zurück (Tage)"
         },
-        "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten. Du kannst zwischen einem Gesamtsensor und einem Sensor pro Phase wechseln."
+        "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten. Du kannst zwischen einem Gesamtsensor und einem Sensor pro Phase wechseln.",
+        "data_description": {
+          "history_days": "Wie weit der Button „Learn from history“ am WattHound-Gerät zurückliest. Gelesen wird nur die Zeit vor der Einrichtung von WattHound, nichts wird doppelt gezählt."
+        }
       }
     },
     "error": {
