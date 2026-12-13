@@ -22,10 +22,45 @@
 ## Done in 0.5.1
 - Fix: dimmable lights learned before 0.3.0 were reported as changed (their old average was compared with one brightness range)
 
-## Next – PowerCalc seed values
+## Next – Measurement quality
+
+### Subtract metered loads
+- Devices with their own power sensor (heat pump, wallbox, washing machine, Shelly plugs) are subtracted from the house power before every measurement
+- Their fluctuations no longer spoil measurements: far fewer dirty ones
+
+### Untracked switches count as disturbance
+- Switch events of excluded devices and devices with their own meter are still added to the dirty detection (today they are invisible, so a measurement during them can learn a wrong value)
+
+### Background noise
+- Learn how much the house power moves on its own (fridge compressor, pumps)
+- Reject measurements that are within that noise; helps small lamps (< 5 W) most
+
+## Coupled lights (2–4 lights switched together)
+Today every event of such lights is dirty, so they never learn. Ideas, from simple to smart:
+
+- **A. Learn an HA light group as one device (manual):** mark a light group as "learn together"; WattHound learns the group and ignores its members
+- **B. Detect coupled sets automatically:** lights that switch together within ~2 s in ≥ 80 % of cases become one virtual device; HA `context` (same scene/automation) as an extra signal; history speeds up detection
+- **C. Equations instead of discarding:** every overlapping measurement is an equation ("lamp 1 + lamp 2 = 47 W"); with some single switches (app) the individual values are solved (non-negative least squares). Also helps with random overlaps, not only coupled lights
+- If lights *always* switch together only their sum is known: split equally (same model) or by PowerCalc ratio, marked "share estimated"
+- Result: every lamp keeps its own sensors (power, energy), with a flag whether its value is measured or a share
+- Open questions: how are they coupled (Zigbee binding, automation, scene, relay with several bulbs)? Same bulb model?
+
+## More device types
+- `fan` (speeds, handled like brightness ranges)
+- `media_player` (TV on vs. standby)
+- `humidifier`, `input_boolean` (for sockets without metering)
+
+## Comfort
+- Cost per device: price as a number or a tariff entity, sensor in € per device
+- Translated entity names ("Gelernte Leistung", …) via translation keys; entity IDs stay
+- Diagnostics download (device → ⋮ → Download diagnostics) with all learned values, for support
+- Dashboard: accuracy, recent device changes, costs
+- "Relearn everything": drop learned values (keep on-time/energy) and replay the full history with the current rules, e.g. after an update that improved learning
+
+## Later – PowerCalc seed values
 - On first setup, check if PowerCalc is installed
-- If a PowerCalc estimate exists for a device, use it as the Bayesian prior (starting value before real measurements exist)
-- Speeds up cold-start significantly for known devices (Philips Hue, IKEA, etc.)
+- If a PowerCalc estimate exists for a device, use it as the starting value before real measurements exist
+- Also usable to split coupled lights by ratio
 
 ## Later – WattHound Analyst (MCP)
 - Separate standalone MCP server (~100 lines Python) that exposes HA history data as a tool
@@ -33,6 +68,9 @@
 - Can detect patterns that fixed algorithms miss: inrush currents, dimmer stages, devices that always switch together, appliance aging
 - Outputs structured JSON that can be imported directly into WattHound's learned storage
 - Runs on-demand or on a schedule (e.g. weekly deep analysis)
+
+## Later – Marketplace default list
+- Submit WattHound to the default Marketplace list once it has run stably for a few weeks
 
 ## Backlog / Ideas
 - MQTT publishing of learned values for external use
