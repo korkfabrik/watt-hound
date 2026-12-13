@@ -123,8 +123,14 @@ def _history_message(result: HistoryResult, days: int) -> str:
     return (
         f"Learned from the history since {result.start:%Y-%m-%d}: "
         f"{result.events} switch events, {result.clean} clean measurements, "
-        f"{result.dirty} dirty. {result.on_hours} hours of on-time added to the energy."
+        f"{result.dirty} dirty. {_duration(result.on_seconds)} of on-time added to the energy."
     )
+
+
+def _duration(seconds: float) -> str:
+    if seconds < 3600:
+        return f"{round(seconds / 60)} minutes"
+    return f"{seconds / 3600:.1f} hours"
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:

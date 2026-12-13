@@ -44,7 +44,7 @@ class HistoryResult:
     clean: int = 0
     dirty: int = 0
     devices: int = 0
-    on_hours: float = 0.0
+    on_seconds: float = 0.0
     error: str | None = None
 
 
@@ -160,7 +160,7 @@ async def async_learn_from_history(
     events, usage = _switch_events(switch_history, end)
     result = HistoryResult(
         start=min((_ts(s[0]) for s in switch_history.values() if s), default=None),
-        on_hours=round(sum(sec for periods in usage.values() for sec, _ in periods) / 3600, 1),
+        on_seconds=sum(sec for periods in usage.values() for sec, _ in periods),
     )
 
     learned: dict[str, DeviceStats] = {}
