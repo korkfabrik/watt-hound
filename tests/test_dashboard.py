@@ -69,3 +69,14 @@ async def test_dashboard_without_devices(hass: HomeAssistant) -> None:
     assert "| House power | – |" in house
     assert on_now == "Nothing tracked is on."
     assert devices == "No WattHound devices yet."
+
+
+async def test_dashboard_on_now_uses_brightness(hass: HomeAssistant, freezer) -> None:
+    from tests.test_dimmer import _learn, _light
+
+    await _learn(hass, freezer)  # 60 W at full, 15 W at 25 % brightness
+    _light(hass, "on", 64)
+    await hass.async_block_till_done()
+    _, on_now, _, devices = _render_all(hass)
+    assert "| Kitchen | 15.0 W |" in on_now
+    assert "| Kitchen | 🟡 | 37.5 W |" in devices  # Learned Power: the average

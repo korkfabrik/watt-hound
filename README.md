@@ -148,10 +148,14 @@ The energy is an estimate: the learned power times the on-time. Do not use the *
 
 ## Dashboard
 
-[`docs/dashboard.yaml`](docs/dashboard.yaml) is a ready-made dashboard built from standard cards. It shows:
+[`docs/dashboard.yaml`](docs/dashboard.yaml) is a ready-made dashboard built from standard cards.
+
+![WattHound dashboard with a Shelly 3EM: house power, devices switched on, devices still learning, and all devices with phase, energy and on-time](https://raw.githubusercontent.com/korkfabrik/watt-hound/main/docs/dashboard.png)
+
+It shows:
 
 - house power, how much of it WattHound explains, and the unexplained rest
-- which tracked devices are on right now
+- which tracked devices are on right now, at their current brightness
 - devices that are still learning, with confidence and sample counts
 - all devices with learned power, confidence, phase, energy and on-time
 

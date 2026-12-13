@@ -49,6 +49,8 @@ views:
           - type: tile
             entity: sensor.watthound_unexplained_power
             name: Unexplained power
+            grid_options:
+              columns: full
           - type: history-graph
             title: Unexplained power, 24 h
             hours_to_show: 24
@@ -66,7 +68,9 @@ views:
               {%- set ns = namespace(rows=[]) %}
               {%- for e in integration_entities('watt_hound') %}
                 {%- set t = state_attr(e, 'tracked_entity') %}
-                {%- if state_attr(e, 'confidence') is not none and is_state(t, 'on') %}
+                {#- Estimated Power: power at the current brightness #}
+                {%- if t and is_state(t, 'on') and state_attr(e, 'device_class') == 'power'
+                      and state_attr(e, 'confidence') is none %}
                   {%- set ns.rows = ns.rows + [dict(name=state_attr(t, 'friendly_name') or t, w=states(e) | float(-1))] %}
                 {%- endif %}
               {%- endfor %}
@@ -106,12 +110,14 @@ views:
               {%- endif %}
 
       - type: grid
-        column_span: 3
+        column_span: 2
         cards:
           - type: heading
             heading: Devices
             icon: mdi:format-list-bulleted
           - type: markdown
+            grid_options:
+              columns: full
             content: |-
               {%- set ents = integration_entities('watt_hound') %}
               {%- set ns = namespace(rows=[], phases=false) %}
