@@ -31,6 +31,7 @@ from .const import (
     CONF_POWER_SENSOR,
     CONF_TRACK_LIGHTS,
     CONF_TRACK_SWITCHES,
+    CONF_VALIDATE_METERED,
     DEFAULT_CLEAN_WINDOW,
     DEFAULT_HISTORY_DAYS,
     DEFAULT_MAX_SAMPLES,
@@ -87,6 +88,9 @@ def _tracking_schema(cur: dict[str, Any]) -> dict:
     return {
         vol.Required(CONF_TRACK_LIGHTS, default=cur.get(CONF_TRACK_LIGHTS, True)): bool,
         vol.Required(CONF_TRACK_SWITCHES, default=cur.get(CONF_TRACK_SWITCHES, True)): bool,
+        vol.Required(
+            CONF_VALIDATE_METERED, default=cur.get(CONF_VALIDATE_METERED, False)
+        ): bool,
         vol.Optional(
             CONF_EXCLUDED_ENTITIES, default=cur.get(CONF_EXCLUDED_ENTITIES, [])
         ): selector.EntitySelector(

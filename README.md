@@ -102,7 +102,7 @@ Select the sensor with your total house consumption, or one power sensor per pha
 | Max samples | 30 | Rolling window size |
 
 **Step 3 – Tracking**
-Choose to track lights, switches, or both. Devices with their own power sensor are skipped automatically; exclude others you do not want.
+Choose to track lights, switches, or both. Devices with their own power sensor are skipped automatically, unless you turn on the [accuracy check](#accuracy-check); exclude others you do not want.
 
 Settings can be changed later via the integration's **Configure** button, including the power sensors: you can switch from a total sensor to one sensor per phase without losing learned values. *Configure* also has the **History lookback** for learning from history.
 
@@ -110,21 +110,23 @@ Settings can be changed later via the integration's **Configure** button, includ
 
 ## Entities
 
-For each tracked device, four sensors are created. They belong to a WattHound device (manufacturer "WattHound") named after the light or switch. Example for `light.kitchen`:
+For each tracked device, four sensors and a button are created. They belong to a WattHound device (manufacturer "WattHound") named after the light or switch. Example for `light.kitchen`:
 
-| Sensor | State |
+| Entity | State |
 |---|---|
 | `sensor.kitchen_learned_power` | Learned power draw in W, whether the light is on or off (`unknown` until min_samples reached). For dimmable lights: the average over all brightness levels |
 | `sensor.kitchen_estimated_power` | Learned power while the light is on (at its current brightness for dimmable lights), `0` while it is off |
 | `sensor.kitchen_estimated_energy` | Energy in kWh at the learned power. **Add this one to the Energy Dashboard.** |
 | `sensor.kitchen_on_time` | Hours the light was on in total |
+| `button.kitchen_reset_learned_power` | Forget the learned power, e.g. after changing the bulb. On-time and energy are kept. Can be pressed by automations (`button.press`). |
 
-The device **WattHound** has one more sensor and a button:
+The device **WattHound** has these as well:
 
 | Entity | State |
 |---|---|
 | `sensor.watthound_unexplained_power` | House power minus the learned power of all devices that are on: what WattHound cannot assign yet (standby, fridge, devices still learning). Attributes `house_power`, `explained_power`. |
 | `button.watthound_learn_from_history` | Learn from the recorder history (see [Learning from history](#learning-from-history)) |
+| `sensor.watthound_accuracy` | Only with the [accuracy check](#accuracy-check): how close WattHound comes to devices that measure themselves, in % |
 
 Attributes of the *Learned Power* sensor:
 
@@ -144,6 +146,40 @@ On-time is counted from the start, also before a device has a learned value. Onc
 **Area:** A new WattHound device is put into the area of its light or switch. An area you set yourself is kept.
 
 **Removing a device:** Open the WattHound device and choose *⋮ → Delete*. Its light or switch is added to the excluded entities, so it does not come back. To track it again, remove it from the list under *Configure*.
+
+---
+
+## Changed devices
+
+When a device suddenly draws a different power (new bulb, defect, aging), WattHound notices: three clean measurements in a row that are more than 30 % off the learned value, and agree with each other, replace the learned value. Single odd measurements are ignored.
+
+You then get a notification, and the event `watt_hound_power_changed` is fired for automations:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: watt_hound_power_changed
+actions:
+  - action: notify.mobile_app_phone
+    data:
+      message: >-
+        {{ trigger.event.data.entity_id }}: {{ trigger.event.data.old_power }} W
+        → {{ trigger.event.data.new_power }} W
+```
+
+For dimmable lights, only brightness ranges that have their own measurements are compared. If you know a device changed, press its *Reset learned power* button: it learns from scratch right away.
+
+---
+
+## Accuracy check
+
+Turn on **Check accuracy with devices that measure themselves** (step 3 or *Configure*). WattHound then also learns lights and switches whose device has its own power sensor (Shelly Plug, Shelly 1PM, ...), and compares every clean measurement with that sensor:
+
+- *Learned Power* of such a device gets the attributes `reference_sensor`, `reference_power` and `accuracy` (0.0 – 1.0).
+- The sensor **WattHound Accuracy** shows the average in %, per device in the attribute `devices`.
+- Its attribute `hint` helps with the timing: if WattHound measures clearly less than the devices report, the meter had not caught up yet, so try a longer measure delay. If it measures clearly more, other loads changed at the same time, so try a longer clean window.
+
+The accuracy of these devices tells you how well WattHound works for the others in your home.
 
 ---
 
@@ -180,7 +216,7 @@ The cards find all WattHound sensors on their own. Only the two *Unexplained pow
 - **Dimmer devices**: Only off→on and on→off transitions are measured, at the brightness the light is switched at. Dimming while on is not measured itself; the estimate follows it using the per-range values.
 - **Light groups**: Groups are skipped automatically. Groups that HA cannot recognise as such (e.g. Zigbee2MQTT or deCONZ groups) switch together with their members, so those events are always dirty: exclude them in step 3.
 - **Debugging**: Add `logger: logs: custom_components.watt_hound: debug` to `configuration.yaml` to see every measurement in the log.
-- **Devices with own meters**: Skipped automatically when their device has a power sensor (Shelly Plug, 1PM, ...). Exclude others in step 3: there's no benefit in learning what you already know.
+- **Devices with own meters**: Skipped automatically when their device has a power sensor (Shelly Plug, 1PM, ...), unless the accuracy check is on. Exclude others in step 3.
 - **Standby loads**: The delta measures the difference between whatever state the device was in before and after. If a TV draws 5 W in standby, the "on" delta will reflect the step from 5 W to active power.
 
 ---

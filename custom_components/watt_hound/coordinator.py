@@ -25,6 +25,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
+from homeassistant.components import persistent_notification
 from homeassistant.const import EVENT_STATE_CHANGED, STATE_OFF, STATE_ON
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
 from homeassistant.helpers import entity_registry as er
@@ -40,10 +41,13 @@ from .const import (
     CONF_MIN_SAMPLES,
     CONF_TRACK_LIGHTS,
     CONF_TRACK_SWITCHES,
+    CONF_VALIDATE_METERED,
     DEFAULT_CLEAN_WINDOW,
     DEFAULT_MAX_SAMPLES,
     DEFAULT_MEASURE_DELAY,
     DEFAULT_MIN_SAMPLES,
+    DOMAIN,
+    EVENT_POWER_CHANGED,
     MAX_VALID_DELTA,
     MIN_VALID_DELTA,
     PHASE_MIN_SHARE,
@@ -76,8 +80,8 @@ def is_group_state(state: State) -> bool:
 
 
 # Pending event: entity_id → (timestamp, power per sensor before, event_type,
-# brightness before the event)
-PendingEvent = tuple[datetime, list[float], str, float | None]
+# brightness before the event, own power sensor before the event)
+PendingEvent = tuple[datetime, list[float], str, float | None, float | None]
 
 ALL = "*"  # key for usage listeners that want every device
 
@@ -148,7 +152,7 @@ class PowerLearnerCoordinator:
         self._legacy_store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._update_callbacks: set[Callable[[], None]] = set()
         self._usage_callbacks: dict[str, set[Callable[[], None]]] = {}
-        self._new_entity_callback: Callable[[str], None] | None = None
+        self._new_entity_callbacks: list[Callable[[str], None]] = []
         self._ent_reg = er.async_get(hass)
 
     # ------------------------------------------------------------------
@@ -174,6 +178,11 @@ class PowerLearnerCoordinator:
     @property
     def max_samples(self) -> int:
         return int(self._config.get(CONF_MAX_SAMPLES, DEFAULT_MAX_SAMPLES))
+
+    @property
+    def validate_metered(self) -> bool:
+        """Also learn devices with their own power sensor, as a reference."""
+        return bool(self._config.get(CONF_VALIDATE_METERED, False))
 
     @property
     def excluded_entities(self) -> set[str]:
@@ -219,18 +228,27 @@ class PowerLearnerCoordinator:
             or entry.disabled_by is not None
         ):
             return False
-        return not self._device_has_power_sensor(entry.device_id)
+        return self.validate_metered or self._device_power_sensor(entry.device_id) is None
 
-    def _device_has_power_sensor(self, device_id: str | None) -> bool:
-        """True if the device already measures its own power (Shelly Plug, 1PM, ...)."""
+    def _device_power_sensor(self, device_id: str | None) -> str | None:
+        """Power sensor of the device, if it measures itself (Shelly Plug, 1PM, ...)."""
         if device_id is None:
-            return False
-        return any(
-            e.domain == "sensor"
-            and e.disabled_by is None
-            and (e.device_class or e.original_device_class) == "power"
-            for e in er.async_entries_for_device(self._ent_reg, device_id)
-        )
+            return None
+        for e in er.async_entries_for_device(self._ent_reg, device_id):
+            if (
+                e.domain == "sensor"
+                and e.disabled_by is None
+                and (e.device_class or e.original_device_class) == "power"
+            ):
+                return e.entity_id
+        return None
+
+    def reference_sensor(self, entity_id: str) -> str | None:
+        """Own power sensor of a tracked device (only with validate_metered)."""
+        if not self.validate_metered:
+            return None
+        entry = self._ent_reg.async_get(entity_id)
+        return None if entry is None else self._device_power_sensor(entry.device_id)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -289,7 +307,7 @@ class PowerLearnerCoordinator:
             cancel()
         self._timers.clear()
         self._pending.clear()
-        self._new_entity_callback = None
+        self._new_entity_callbacks.clear()
         now = dt_util.utcnow()
         for entity_id in list(self._on_since):
             self._account_usage(entity_id, now, restart=False)
@@ -307,8 +325,9 @@ class PowerLearnerCoordinator:
         now = dt_util.utcnow()
 
         # Make sure a sensor exists for every tracked entity we ever see
-        if new_state is not None and self._new_entity_callback is not None:
-            self._new_entity_callback(entity_id)
+        if new_state is not None:
+            for cb in list(self._new_entity_callbacks):
+                cb(entity_id)
 
         self._track_usage(entity_id, new_state, now)
 
@@ -346,8 +365,10 @@ class PowerLearnerCoordinator:
         if (cancel := self._timers.pop(entity_id, None)) is not None:
             cancel()
 
+        ref = self.reference_sensor(entity_id)
         self._pending[entity_id] = (
-            now, power_before, event_type, brightness_level(old_state)
+            now, power_before, event_type, brightness_level(old_state),
+            self._read_sensor(ref) if ref else None,
         )
         _LOGGER.debug(
             "Pending: %s %s  power_before=%s  delay=%.1fs",
@@ -370,7 +391,7 @@ class PowerLearnerCoordinator:
         if pending is None:
             return
 
-        ts_orig, power_before, event_type, level_before = pending
+        ts_orig, power_before, event_type, level_before, ref_before = pending
         if ts_orig != trigger_ts:
             return  # a newer event replaced this one
         del self._pending[entity_id]
@@ -402,7 +423,10 @@ class PowerLearnerCoordinator:
                 if event_type == "on"
                 else level_before
             )
-            stats.add_measurement(delta, event_type, trigger_ts, level)
+            change = stats.observe(delta, event_type, trigger_ts, level, self.min_samples)
+            if change is not None:
+                self._report_change(entity_id, *change)
+            self._add_reference(entity_id, stats, event_type, delta, ref_before)
             if len(sensors) > 1:
                 stats.add_phase_vote(strongest)
             # On-time from before the first learned value gets its energy now
@@ -416,6 +440,61 @@ class PowerLearnerCoordinator:
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
         self._notify_listeners()
         self._notify_usage(entity_id)
+
+    def _add_reference(
+        self, entity_id: str, stats: DeviceStats, event_type: str,
+        delta: float, ref_before: float | None,
+    ) -> None:
+        """Keep the device's own measurement next to the learned one."""
+        ref = self.reference_sensor(entity_id)
+        if ref is None or ref_before is None:
+            return
+        ref_after = self._read_sensor(ref)
+        if ref_after is None:
+            return
+        ref_delta = (ref_after - ref_before) * (-1 if event_type == "off" else 1)
+        if MIN_VALID_DELTA <= ref_delta <= MAX_VALID_DELTA:
+            stats.add_reference(delta, ref_delta)
+
+    @callback
+    def _report_change(self, entity_id: str, old: float, new: float) -> None:
+        """A device draws a different power now: tell the user and automations."""
+        state = self.hass.states.get(entity_id)
+        name = state.name if state is not None else entity_id
+        _LOGGER.info("%s: power changed from %.1f W to %.1f W", entity_id, old, new)
+        self.hass.bus.async_fire(
+            EVENT_POWER_CHANGED,
+            {"entity_id": entity_id, "old_power": old, "new_power": new},
+        )
+        persistent_notification.async_create(
+            self.hass,
+            f"**{name}** now draws about {new:g} W instead of {old:g} W "
+            "(several measurements in a row). WattHound has switched to the new value.\n\n"
+            "If that is wrong, press *Reset learned power* on its WattHound device.",
+            "WattHound: power changed",
+            f"{DOMAIN}_changed_{entity_id}",
+        )
+
+    @callback
+    def reset(self, entity_id: str) -> None:
+        """Forget what was learned for a device (e.g. after changing the bulb)."""
+        stats = self._stats.get(entity_id)
+        if stats is None:
+            return
+        stats.reset()
+        _LOGGER.info("%s: learned power reset", entity_id)
+        self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
+        self._notify_listeners()
+
+    def validated_devices(self) -> dict[str, DeviceStats]:
+        """Devices with enough reference measurements for an accuracy."""
+        return {
+            entity_id: stats
+            for entity_id, stats in self._stats.items()
+            if len(stats.reference_pairs) >= self.min_samples
+            and self.reference_sensor(entity_id) is not None
+            and stats.accuracy() is not None
+        }
 
     # ------------------------------------------------------------------
     # Dirty detection
@@ -586,8 +665,15 @@ class PowerLearnerCoordinator:
         for entity_id in set(learned) | set(usage):
             self._notify_usage(entity_id)
 
-    def set_new_entity_callback(self, cb: Callable[[str], None] | None) -> None:
-        self._new_entity_callback = cb
+    def add_new_entity_callback(self, cb: Callable[[str], None]) -> Callable[[], None]:
+        """Called with the entity_id of every tracked entity that shows up."""
+        self._new_entity_callbacks.append(cb)
+
+        def _remove() -> None:
+            if cb in self._new_entity_callbacks:
+                self._new_entity_callbacks.remove(cb)
+
+        return _remove
 
     # ------------------------------------------------------------------
     # Update callbacks (for sensors to refresh)

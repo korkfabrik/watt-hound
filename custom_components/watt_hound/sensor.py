@@ -28,6 +28,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
+    PERCENTAGE,
     STATE_OFF,
     STATE_ON,
     UnitOfEnergy,
@@ -42,6 +43,7 @@ from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.helpers.start import async_at_started
 
 from .const import (
+    ATTR_ACCURACY,
     ATTR_CONFIDENCE,
     ATTR_DIRTY_COUNT,
     ATTR_LAST_CLEAN,
@@ -50,8 +52,12 @@ from .const import (
     ATTR_PHASE,
     ATTR_PHASE_SENSOR,
     ATTR_POWER_BY_BRIGHTNESS,
+    ATTR_REFERENCE_POWER,
+    ATTR_REFERENCE_SENSOR,
     ATTR_SAMPLE_COUNT,
     DOMAIN,
+    TIMING_HINT_HIGH,
+    TIMING_HINT_LOW,
 )
 from .coordinator import ALL, PowerLearnerCoordinator, brightness_level, is_group_state
 
@@ -60,7 +66,8 @@ _LOGGER = logging.getLogger(__name__)
 ESTIMATED_SUFFIX = "_estimated_power"
 ENERGY_SUFFIX = "_estimated_energy"
 ON_TIME_SUFFIX = "_on_time"
-DEVICE_SUFFIXES = (ESTIMATED_SUFFIX, ENERGY_SUFFIX, ON_TIME_SUFFIX)
+RESET_SUFFIX = "_reset"  # button.py
+DEVICE_SUFFIXES = (ESTIMATED_SUFFIX, ENERGY_SUFFIX, ON_TIME_SUFFIX, RESET_SUFFIX)
 
 
 async def async_setup_entry(
@@ -91,11 +98,16 @@ async def async_setup_entry(
         _async_remove_untracked(hass, entry, coordinator)
         _add(coordinator.all_tracked_entities())
 
-    async_add_entities([UnexplainedPowerSensor(coordinator, entry)])
+    overview: list[SensorEntity] = [UnexplainedPowerSensor(coordinator, entry)]
+    if coordinator.validate_metered:
+        overview.append(AccuracySensor(coordinator, entry))
+    async_add_entities(overview)
     _refresh()
 
     # Entities that appear later (other integrations still loading, new devices)
-    coordinator.set_new_entity_callback(lambda entity_id: _add([entity_id]))
+    entry.async_on_unload(
+        coordinator.add_new_entity_callback(lambda entity_id: _add([entity_id]))
+    )
 
     # Once HA has fully started, every entity has a state: clean up and add
     entry.async_on_unload(async_at_started(hass, _refresh))
@@ -250,6 +262,19 @@ class PowerLearnerSensor(_WattHoundSensor):
             "tracked_entity": self._tracked_entity_id,
             **self._phase_attributes(),
             **self._brightness_attributes(stats),
+            **self._reference_attributes(stats),
+        }
+
+    def _reference_attributes(self, stats) -> dict[str, Any]:
+        """Own power sensor of the device and how close WattHound comes to it."""
+        ref = self._coordinator.reference_sensor(self._tracked_entity_id)
+        if ref is None:
+            return {}
+        accuracy = stats.accuracy()
+        return {
+            ATTR_REFERENCE_SENSOR: ref,
+            ATTR_REFERENCE_POWER: stats.reference_power(),
+            ATTR_ACCURACY: accuracy,
         }
 
     def _brightness_attributes(self, stats) -> dict[str, Any]:
@@ -431,4 +456,64 @@ class UnexplainedPowerSensor(SensorEntity):
         return {
             "house_power": None if house is None else round(house, 1),
             "explained_power": round(self._coordinator.explained_power(), 1),
+        }
+
+
+class AccuracySensor(SensorEntity):
+    """How close the learned values come to devices that measure themselves."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Accuracy"
+    _attr_icon = "mdi:bullseye-arrow"
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 0
+    _attr_should_poll = False
+
+    def __init__(self, coordinator: PowerLearnerCoordinator, entry: ConfigEntry) -> None:
+        self._coordinator = coordinator
+        self._attr_unique_id = f"{entry.entry_id}_accuracy"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="WattHound",
+            manufacturer="WattHound",
+            model="Household overview",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            self._coordinator.register_update_callback(self.async_write_ha_state)
+        )
+
+    @property
+    def native_value(self) -> Optional[float]:
+        devices = self._coordinator.validated_devices()
+        if not devices:
+            return None
+        return round(100 * sum(s.accuracy() for s in devices.values()) / len(devices), 1)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        devices = self._coordinator.validated_devices()
+        ratios = [s.reference_ratio() for s in devices.values()]
+        ratio = sum(ratios) / len(ratios) if ratios else None
+        hint = None
+        if ratio is not None and ratio < TIMING_HINT_LOW:
+            hint = (
+                "WattHound measures less than the devices report: the meter may not "
+                "have caught up after the measure delay. Try a longer measure delay."
+            )
+        elif ratio is not None and ratio > TIMING_HINT_HIGH:
+            hint = (
+                "WattHound measures more than the devices report: other loads may change "
+                "at the same moment. Try a longer clean window."
+            )
+        return {
+            "devices": {
+                _friendly_name(self.hass, e): round(100 * s.accuracy(), 1)
+                for e, s in devices.items()
+            },
+            "measured_vs_reference": None if ratio is None else round(ratio, 3),
+            "hint": hint,
         }

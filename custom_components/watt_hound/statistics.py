@@ -9,6 +9,11 @@ Strategy:
     and variance falls below a threshold.
   - Dimmable lights also keep their measurements per brightness range, so
     the power at the current brightness can be reported.
+  - Several clean measurements in a row that agree with each other but not
+    with the learned value mean the device changed (new bulb, defect): the
+    estimate then starts over from those measurements.
+  - Devices that have their own power sensor can keep its readings as a
+    reference, to see how accurate the learned value is.
 """
 from __future__ import annotations
 
@@ -17,7 +22,13 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 
-from .const import BRIGHTNESS_BUCKETS
+from .const import (
+    BRIGHTNESS_BUCKETS,
+    CHANGE_CONFIRM,
+    CHANGE_MIN_W,
+    CHANGE_SHARE,
+    CHANGE_SPREAD,
+)
 
 
 def bucket_of(level: float) -> int:
@@ -50,6 +61,10 @@ class DeviceStats:
     unpriced_seconds: float = 0.0
     # Dimmable lights: clean deltas per brightness range ("0" … "3")
     level_deltas: dict[str, list[float]] = field(default_factory=dict)
+    # Measurements that disagree with the learned value: [delta, level]
+    pending_changes: list[list] = field(default_factory=list)
+    # Own power sensor of the device: [learned delta, reference delta]
+    reference_pairs: list[list[float]] = field(default_factory=list)
 
     # ------------------------------------------------------------------
     # Core update
@@ -81,6 +96,95 @@ class DeviceStats:
         del self.off_deltas[:-n]
         for values in self.level_deltas.values():
             del values[:-n]
+        del self.reference_pairs[:-n]
+
+    def reset(self) -> None:
+        """Forget the learned power; on-time, energy and phase are kept."""
+        self.on_deltas.clear()
+        self.off_deltas.clear()
+        self.level_deltas.clear()
+        self.pending_changes.clear()
+        self.reference_pairs.clear()
+        self.dirty_count = 0
+        self.last_clean_ts = None
+
+    # ------------------------------------------------------------------
+    # Change detection
+    # ------------------------------------------------------------------
+
+    def _expected(self, level: Optional[float], min_samples: int) -> Optional[float]:
+        """Learned value a new measurement can be compared with, if reliable."""
+        if self.sample_count < 2 * min_samples:
+            return None
+        if level is not None and self.level_deltas:
+            if str(bucket_of(level)) not in self.level_deltas:
+                return None  # interpolated range: not reliable enough to judge
+        return self.power_at(level, min_samples)
+
+    def observe(
+        self,
+        delta_w: float,
+        event_type: str,
+        ts: datetime,
+        level: Optional[float] = None,
+        min_samples: int = 3,
+    ) -> Optional[tuple[float, float]]:
+        """Add a clean measurement, watching for a changed device.
+
+        A measurement far from the learned value is held back. If
+        CHANGE_CONFIRM of them in a row agree with each other, the device has
+        changed: the old values are dropped and the held ones become the new
+        start. Returns (old power, new power) then, else None.
+        """
+        value = abs(delta_w)
+        expected = self._expected(level, min_samples)
+        if expected is None or abs(value - expected) <= max(CHANGE_SHARE * expected, CHANGE_MIN_W):
+            self.pending_changes.clear()  # a normal one: earlier outliers were noise
+            self.add_measurement(value, event_type, ts, level)
+            return None
+
+        self.pending_changes.append([round(value, 2), event_type, level])
+        if len(self.pending_changes) < CHANGE_CONFIRM:
+            return None
+        recent = self.pending_changes[-CHANGE_CONFIRM:]
+        values = [v for v, _, _ in recent]
+        same_side = all(v > expected for v in values) or all(v < expected for v in values)
+        if not same_side or max(values) > CHANGE_SPREAD * min(values):
+            del self.pending_changes[0]  # not consistent (yet): keep watching
+            return None
+
+        held = list(recent)
+        self.reset()
+        for v, kind, lvl in held:
+            self.add_measurement(v, kind, ts, lvl)
+        return round(expected, 1), round(statistics.median(values), 1)
+
+    # ------------------------------------------------------------------
+    # Reference (own power sensor of the device)
+    # ------------------------------------------------------------------
+
+    def add_reference(self, learned_w: float, reference_w: float) -> None:
+        self.reference_pairs.append([round(abs(learned_w), 2), round(abs(reference_w), 2)])
+        self.trim()
+
+    def reference_power(self) -> Optional[float]:
+        mean = self.trimmed_mean([r for _, r in self.reference_pairs])
+        return None if mean is None else round(mean, 1)
+
+    def reference_ratio(self) -> Optional[float]:
+        """Learned / reference over the same measurements (1.0 = exact)."""
+        if not self.reference_pairs:
+            return None
+        learned = self.trimmed_mean([m for m, _ in self.reference_pairs])
+        reference = self.trimmed_mean([r for _, r in self.reference_pairs])
+        if not learned or not reference:
+            return None
+        return learned / reference
+
+    def accuracy(self) -> Optional[float]:
+        """0.0 – 1.0: how close the learned value comes to the reference."""
+        ratio = self.reference_ratio()
+        return None if ratio is None else round(max(0.0, 1.0 - abs(ratio - 1.0)), 3)
 
     def add_dirty(self) -> None:
         self.dirty_count += 1
@@ -263,6 +367,8 @@ class DeviceStats:
             "energy_wh": round(self.energy_wh, 4),
             "unpriced_seconds": round(self.unpriced_seconds, 1),
             "level_deltas": self.level_deltas,
+            "pending_changes": self.pending_changes,
+            "reference_pairs": self.reference_pairs,
         }
 
     @classmethod
@@ -281,4 +387,8 @@ class DeviceStats:
             str(k): [float(v) for v in values]
             for k, values in (data.get("level_deltas") or {}).items()
         }
+        obj.pending_changes = [list(p) for p in data.get("pending_changes") or []]
+        obj.reference_pairs = [
+            [float(m), float(r)] for m, r in data.get("reference_pairs") or []
+        ]
         return obj

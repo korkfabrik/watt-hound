@@ -24,7 +24,11 @@
         "data": {
           "track_lights": "Licht-Entitäten erfassen",
           "track_switches": "Schalter-Entitäten erfassen",
-          "excluded_entities": "Ausgeschlossene Entitäten"
+          "excluded_entities": "Ausgeschlossene Entitäten",
+          "validate_metered": "Genauigkeit mit selbst messenden Geräten prüfen"
+        },
+        "data_description": {
+          "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Accuracy*)."
         }
       }
     },
@@ -53,11 +57,13 @@
           "track_lights": "Licht-Entitäten erfassen",
           "track_switches": "Schalter-Entitäten erfassen",
           "excluded_entities": "Ausgeschlossene Entitäten",
-          "history_days": "Verlauf zurück (Tage)"
+          "history_days": "Verlauf zurück (Tage)",
+          "validate_metered": "Genauigkeit mit selbst messenden Geräten prüfen"
         },
         "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten. Du kannst zwischen einem Gesamtsensor und einem Sensor pro Phase wechseln.",
         "data_description": {
-          "history_days": "Wie weit der Button „Learn from history“ am WattHound-Gerät zurückliest. Gelesen wird nur die Zeit vor der Einrichtung von WattHound, nichts wird doppelt gezählt."
+          "history_days": "Wie weit der Button „Learn from history“ am WattHound-Gerät zurückliest. Gelesen wird nur die Zeit vor der Einrichtung von WattHound, nichts wird doppelt gezählt.",
+          "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Accuracy*)."
         }
       }
     },

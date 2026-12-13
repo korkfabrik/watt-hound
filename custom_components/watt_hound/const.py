@@ -11,6 +11,7 @@ CONF_TRACK_LIGHTS = "track_lights"
 CONF_TRACK_SWITCHES = "track_switches"
 CONF_EXCLUDED_ENTITIES = "excluded_entities"
 CONF_HISTORY_DAYS = "history_days"
+CONF_VALIDATE_METERED = "validate_metered"
 
 # Defaults – tuned for a Shelly 3EM reporting every ~2s
 DEFAULT_MEASURE_DELAY = 4       # seconds to wait before sampling after a switch event
@@ -39,6 +40,9 @@ ATTR_DIRTY_COUNT = "dirty_count"
 ATTR_PHASE = "phase"
 ATTR_PHASE_SENSOR = "phase_sensor"
 ATTR_POWER_BY_BRIGHTNESS = "power_by_brightness"
+ATTR_REFERENCE_POWER = "reference_power"
+ATTR_REFERENCE_SENSOR = "reference_sensor"
+ATTR_ACCURACY = "accuracy"
 
 # Usage accounting (energy / on-time): interval for running devices
 USAGE_INTERVAL = 60  # seconds
@@ -49,6 +53,19 @@ PHASE_MIN_SHARE = 0.6
 
 # Dimmable lights: power is learned separately in this many brightness ranges
 BRIGHTNESS_BUCKETS = 4
+
+# Changed device: this many clean measurements in a row that are more than
+# CHANGE_SHARE (and CHANGE_MIN_W) off the learned value, and within
+# CHANGE_SPREAD of each other, replace the learned value.
+CHANGE_CONFIRM = 3
+CHANGE_SHARE = 0.3
+CHANGE_MIN_W = 3.0
+CHANGE_SPREAD = 1.25
+EVENT_POWER_CHANGED = "watt_hound_power_changed"
+
+# Accuracy check: learned/reference outside this band hints at the timing
+TIMING_HINT_LOW = 0.85
+TIMING_HINT_HIGH = 1.15
 
 
 def power_sensors(config: dict) -> list[str]:

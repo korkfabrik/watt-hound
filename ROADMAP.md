@@ -14,17 +14,17 @@
 ## Done in 0.4.0
 - History bootstrap: on first setup, switch events and meter readings from the recorder are replayed with the live rules (clean/dirty, phases, brightness); on-time and energy too. "Learn from history" button for later runs, lookback in the options. Only the time before setup is read, so nothing is counted twice.
 
-## v0.5 – PowerCalc seed values
+## Done in 0.5.0
+- Reset button per device (also for automations)
+- Changed devices: three consistent clean measurements far off the learned value replace it; notification and `watt_hound_power_changed` event
+- Accuracy check: optionally learn devices with their own power sensor too, compare (attributes, Accuracy sensor) and give timing hints
+
+## Next – PowerCalc seed values
 - On first setup, check if PowerCalc is installed
 - If a PowerCalc estimate exists for a device, use it as the Bayesian prior (starting value before real measurements exist)
 - Speeds up cold-start significantly for known devices (Philips Hue, IKEA, etc.)
 
-## v0.6 – Validation layer
-- For devices that *do* have their own power sensor (e.g. Shelly plug), compare WattHound's estimate against real readings
-- Surface accuracy score in sensor attributes
-- Use validated devices to calibrate the measurement timing for that specific installation
-
-## v0.8 – WattHound Analyst (MCP)
+## Later – WattHound Analyst (MCP)
 - Separate standalone MCP server (~100 lines Python) that exposes HA history data as a tool
 - Claude reads weeks of switch events + power time series and analyses them freely
 - Can detect patterns that fixed algorithms miss: inrush currents, dimmer stages, devices that always switch together, appliance aging
@@ -32,6 +32,4 @@
 - Runs on-demand or on a schedule (e.g. weekly deep analysis)
 
 ## Backlog / Ideas
-- Service call to manually reset learned values for a specific device
-- Anomaly detection: alert if a device's power draw suddenly changes significantly (e.g. appliance aging)
 - MQTT publishing of learned values for external use
