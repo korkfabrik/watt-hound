@@ -28,6 +28,16 @@ With one power sensor per phase (e.g. a Shelly 3EM), WattHound adds them up and 
 - Once both phases are known, two devices on **different phases** may switch at the same time: both measurements count.
 - Loads that change on other phases at the same moment (fridge, pump) do not disturb the measurement.
 
+### Dimmable lights
+
+For lights with a brightness, WattHound stores the brightness with every measurement and learns the power in four ranges (0–25 %, 25–50 %, 50–75 %, 75–100 %):
+
+- *Estimated Power*, *Estimated Energy* and *Unexplained Power* use the power at the current brightness.
+- A range without measurements is interpolated from the measured ones. With only one measured range, the power is scaled in proportion to brightness.
+- Dimming a light while it is on is not measured itself, but it disturbs the measurements of other devices switched at the same moment (they count as dirty).
+
+Turn dimmable lights on at different brightness levels now and then, so every range gets its own measurements.
+
 ---
 
 ## Supported meters
@@ -96,8 +106,8 @@ For each tracked device, four sensors are created. They belong to a WattHound de
 
 | Sensor | State |
 |---|---|
-| `sensor.kitchen_learned_power` | Learned power draw in W, whether the light is on or off (`unknown` until min_samples reached) |
-| `sensor.kitchen_estimated_power` | Learned power while the light is on, `0` while it is off |
+| `sensor.kitchen_learned_power` | Learned power draw in W, whether the light is on or off (`unknown` until min_samples reached). For dimmable lights: the average over all brightness levels |
+| `sensor.kitchen_estimated_power` | Learned power while the light is on (at its current brightness for dimmable lights), `0` while it is off |
 | `sensor.kitchen_estimated_energy` | Energy in kWh at the learned power. **Add this one to the Energy Dashboard.** |
 | `sensor.kitchen_on_time` | Hours the light was on in total |
 
@@ -116,6 +126,7 @@ Attributes of the *Learned Power* sensor:
 - `dirty_count` – number of discarded dirty measurements
 - `last_clean_measurement` – timestamp of last good sample
 - `phase`, `phase_sensor` – phase the device is on (only with one power sensor per phase; `null` until known)
+- `power_by_brightness` – power per brightness range (dimmable lights only)
 
 On-time is counted from the start, also before a device has a learned value. Once the value is known, that earlier on-time is added to the energy (attribute `uncounted_hours` shows how much is still waiting). Energy and on-time survive restarts.
 

@@ -36,6 +36,7 @@ ATTR_LAST_CLEAN = "last_clean_measurement"
 ATTR_DIRTY_COUNT = "dirty_count"
 ATTR_PHASE = "phase"
 ATTR_PHASE_SENSOR = "phase_sensor"
+ATTR_POWER_BY_BRIGHTNESS = "power_by_brightness"
 
 # Usage accounting (energy / on-time): interval for running devices
 USAGE_INTERVAL = 60  # seconds
@@ -43,6 +44,9 @@ USAGE_INTERVAL = 60  # seconds
 # Phase detection: votes needed, and share of votes the leading phase needs
 PHASE_MIN_VOTES = 2
 PHASE_MIN_SHARE = 0.6
+
+# Dimmable lights: power is learned separately in this many brightness ranges
+BRIGHTNESS_BUCKETS = 4
 
 
 def power_sensors(config: dict) -> list[str]:

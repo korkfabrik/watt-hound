@@ -5,10 +5,11 @@
 - Energy (kWh) and on-time sensor per device, ready for the Energy Dashboard without YAML
 - Unexplained Power sensor: house power minus all learned devices that are on
 
-## v0.4 – Dimmer / brightness awareness
-- Track brightness level at time of switch event
-- Store separate power estimates per brightness bucket (e.g. 0–25%, 25–50%, 50–75%, 75–100%)
-- Reported power scales with current brightness state
+## Done in 0.2.1
+- Ready-made dashboard (`docs/dashboard.yaml`)
+
+## Done in 0.3.0
+- Dimmable lights: power learned per brightness range (0–25/25–50/50–75/75–100 %), estimate and energy follow the current brightness, dimming counts as a disturbance for other measurements
 
 ## v0.5 – PowerCalc seed values
 - On first setup, check if PowerCalc is installed
@@ -36,6 +37,5 @@
 
 ## Backlog / Ideas
 - Service call to manually reset learned values for a specific device
-- Dashboard card (Lovelace) showing confidence + sample progress per device
 - Anomaly detection: alert if a device's power draw suddenly changes significantly (e.g. appliance aging)
 - MQTT publishing of learned values for external use

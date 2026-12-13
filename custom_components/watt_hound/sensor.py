@@ -49,10 +49,11 @@ from .const import (
     ATTR_ON_DELTA_AVG,
     ATTR_PHASE,
     ATTR_PHASE_SENSOR,
+    ATTR_POWER_BY_BRIGHTNESS,
     ATTR_SAMPLE_COUNT,
     DOMAIN,
 )
-from .coordinator import ALL, PowerLearnerCoordinator, is_group_state
+from .coordinator import ALL, PowerLearnerCoordinator, brightness_level, is_group_state
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -248,7 +249,13 @@ class PowerLearnerSensor(_WattHoundSensor):
             ATTR_LAST_CLEAN: stats.last_clean_ts,
             "tracked_entity": self._tracked_entity_id,
             **self._phase_attributes(),
+            **self._brightness_attributes(stats),
         }
+
+    def _brightness_attributes(self, stats) -> dict[str, Any]:
+        """Power per brightness range, for dimmable lights only."""
+        by_level = stats.power_by_brightness(self._coordinator.min_samples)
+        return {ATTR_POWER_BY_BRIGHTNESS: by_level} if by_level else {}
 
     def _phase_attributes(self) -> dict[str, Any]:
         """Phase (L1, L2, ...) with one power sensor per phase, else nothing."""
@@ -296,7 +303,10 @@ class EstimatedPowerSensor(_WattHoundSensor):
         if state.state == STATE_OFF:
             return 0.0
         if state.state == STATE_ON:
-            return self._learned_power()
+            # Dimmable lights: the power at the current brightness
+            return self._coordinator.power_at(
+                self._tracked_entity_id, brightness_level(state)
+            )
         return None  # unavailable / unknown
 
     @property

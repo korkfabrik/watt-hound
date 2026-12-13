@@ -7,6 +7,8 @@ Strategy:
   - Report the trimmed mean as the estimated power.
   - Confidence rises from 0 → 1 as the sample count approaches min_samples
     and variance falls below a threshold.
+  - Dimmable lights also keep their measurements per brightness range, so
+    the power at the current brightness can be reported.
 """
 from __future__ import annotations
 
@@ -14,6 +16,22 @@ import statistics
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
+
+from .const import BRIGHTNESS_BUCKETS
+
+
+def bucket_of(level: float) -> int:
+    """Brightness range (0 … BRIGHTNESS_BUCKETS-1) of a level from 0.0 to 1.0."""
+    return min(max(int(level * BRIGHTNESS_BUCKETS), 0), BRIGHTNESS_BUCKETS - 1)
+
+
+def _bucket_centre(bucket: int) -> float:
+    return (bucket + 0.5) / BRIGHTNESS_BUCKETS
+
+
+def bucket_label(bucket: int) -> str:
+    step = 100 // BRIGHTNESS_BUCKETS
+    return f"{bucket * step}-{(bucket + 1) * step}%"
 
 
 @dataclass
@@ -30,15 +48,29 @@ class DeviceStats:
     on_seconds: float = 0.0
     energy_wh: float = 0.0
     unpriced_seconds: float = 0.0
+    # Dimmable lights: clean deltas per brightness range ("0" … "3")
+    level_deltas: dict[str, list[float]] = field(default_factory=dict)
 
     # ------------------------------------------------------------------
     # Core update
     # ------------------------------------------------------------------
 
-    def add_measurement(self, delta_w: float, event_type: str, ts: datetime) -> None:
-        """Add a clean measurement.  event_type is 'on' or 'off'."""
+    def add_measurement(
+        self,
+        delta_w: float,
+        event_type: str,
+        ts: datetime,
+        level: Optional[float] = None,
+    ) -> None:
+        """Add a clean measurement.  event_type is 'on' or 'off'.
+
+        level is the brightness (0.0 – 1.0) of a dimmable light, else None.
+        """
+        value = round(abs(delta_w), 2)
         target = self.on_deltas if event_type == "on" else self.off_deltas
-        target.append(round(abs(delta_w), 2))
+        target.append(value)
+        if level is not None:
+            self.level_deltas.setdefault(str(bucket_of(level)), []).append(value)
         self.trim()
         self.last_clean_ts = ts.isoformat()
 
@@ -47,6 +79,8 @@ class DeviceStats:
         n = max(int(self.max_samples), 1)
         del self.on_deltas[:-n]
         del self.off_deltas[:-n]
+        for values in self.level_deltas.values():
+            del values[:-n]
 
     def add_dirty(self) -> None:
         self.dirty_count += 1
@@ -155,6 +189,50 @@ class DeviceStats:
             return round(blended, 1)
         return round(candidates[0], 1)
 
+    def _level_estimates(self) -> dict[int, float]:
+        """Mean power per brightness range that has measurements."""
+        return {
+            int(bucket): est
+            for bucket, values in self.level_deltas.items()
+            if (est := self.trimmed_mean(values)) is not None
+        }
+
+    def power_at(self, level: Optional[float], min_samples: int = 3) -> Optional[float]:
+        """Power at a brightness level (0.0 – 1.0); estimated_power() without one.
+
+        Uses the measurements of the level's brightness range. A range without
+        measurements is interpolated from the two nearest measured ranges, or
+        scaled in proportion to brightness if only one range is known.
+        """
+        base = self.estimated_power(min_samples)
+        if level is None or base is None:
+            return base
+        known = self._level_estimates()
+        if not known:
+            return base
+        bucket = bucket_of(level)
+        if bucket in known:
+            return round(known[bucket], 1)
+        x = _bucket_centre(bucket)
+        nearest = sorted(known, key=lambda b: abs(_bucket_centre(b) - x))[:2]
+        if len(nearest) == 1:
+            only = nearest[0]
+            return round(known[only] * x / _bucket_centre(only), 1)
+        b1, b2 = sorted(nearest)
+        x1, x2 = _bucket_centre(b1), _bucket_centre(b2)
+        y1, y2 = known[b1], known[b2]
+        value = y1 + (y2 - y1) * (x - x1) / (x2 - x1)
+        return round(max(value, 0.0), 1)
+
+    def power_by_brightness(self, min_samples: int = 3) -> dict[str, Optional[float]]:
+        """Power per brightness range for the sensor attributes; {} if not dimmable."""
+        if not self.level_deltas:
+            return {}
+        return {
+            bucket_label(b): self.power_at(_bucket_centre(b), min_samples)
+            for b in range(BRIGHTNESS_BUCKETS)
+        }
+
     def confidence(self, min_samples: int = 3) -> float:
         """0.0 – 1.0 confidence score."""
         n = self.sample_count
@@ -184,6 +262,7 @@ class DeviceStats:
             "on_seconds": round(self.on_seconds, 1),
             "energy_wh": round(self.energy_wh, 4),
             "unpriced_seconds": round(self.unpriced_seconds, 1),
+            "level_deltas": self.level_deltas,
         }
 
     @classmethod
@@ -198,4 +277,8 @@ class DeviceStats:
         obj.on_seconds = float(data.get("on_seconds", 0.0))
         obj.energy_wh = float(data.get("energy_wh", 0.0))
         obj.unpriced_seconds = float(data.get("unpriced_seconds", 0.0))
+        obj.level_deltas = {
+            str(k): [float(v) for v in values]
+            for k, values in (data.get("level_deltas") or {}).items()
+        }
         return obj

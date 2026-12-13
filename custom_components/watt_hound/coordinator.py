@@ -12,6 +12,11 @@ different phases may then switch at the same time without spoiling each
 other's measurement.
 
 It also keeps on-time and energy per device for the usage sensors.
+
+Dimmable lights: the brightness is stored with every measurement, and the
+power at the current brightness is used for the estimate and the energy.
+Dimming while on is no measurement of its own, but it disturbs the
+measurements of other devices like a switch event does.
 """
 from __future__ import annotations
 
@@ -54,14 +59,25 @@ from .statistics import DeviceStats
 _LOGGER = logging.getLogger(__name__)
 
 
+def brightness_level(state: State | None) -> float | None:
+    """Brightness 0.0 – 1.0 of a light that is on, None if not dimmable/off."""
+    if state is None or state.state != STATE_ON or state.domain != "light":
+        return None
+    brightness = state.attributes.get("brightness")
+    if not isinstance(brightness, (int, float)):
+        return None
+    return min(max(brightness / 255, 0.0), 1.0)
+
+
 def is_group_state(state: State) -> bool:
     """True for light/switch groups (HA groups, Hue rooms/zones)."""
     attrs = state.attributes
     return bool(attrs.get("entity_id")) or bool(attrs.get("is_hue_group"))
 
 
-# Pending event: entity_id → (timestamp, power per sensor before, event_type)
-PendingEvent = tuple[datetime, list[float], str]
+# Pending event: entity_id → (timestamp, power per sensor before, event_type,
+# brightness before the event)
+PendingEvent = tuple[datetime, list[float], str, float | None]
 
 ALL = "*"  # key for usage listeners that want every device
 
@@ -77,6 +93,7 @@ class PowerLearnerCoordinator:
         self._timers: dict[str, CALLBACK_TYPE] = {}
         self._recent_events: list[tuple[datetime, str]] = []  # (ts, entity_id)
         self._on_since: dict[str, datetime] = {}  # running devices
+        self._levels: dict[str, float | None] = {}  # brightness of running devices
         self._unsub: list[CALLBACK_TYPE] = []
         self._store: Store = Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}.{entry_id}")
         self._legacy_store: Store = Store(hass, STORAGE_VERSION, STORAGE_KEY)
@@ -207,6 +224,7 @@ class PowerLearnerCoordinator:
             for state in self.hass.states.async_all(domain):
                 if state.state == STATE_ON and self.is_tracked(state.entity_id, state):
                     self._on_since[state.entity_id] = now
+                    self._levels[state.entity_id] = brightness_level(state)
 
         _LOGGER.debug(
             "WattHound coordinator started, tracking %s, power sensors %s",
@@ -254,8 +272,16 @@ class PowerLearnerCoordinator:
             event_type = "on"
         elif old == STATE_ON and new == STATE_OFF:
             event_type = "off"
+        elif old == new == STATE_ON and (
+            brightness_level(old_state) != brightness_level(new_state)
+        ):
+            # Dimmed while on: changes the power, so it spoils the
+            # measurements of devices switched around the same time.
+            self._recent_events.append((now, entity_id))
+            self._prune_recent_events(now)
+            return
         else:
-            return  # unavailable / unknown / attribute-only changes → ignore
+            return  # unavailable / unknown / other attribute changes → ignore
 
         # Register in recent-events list (for dirty detection) even if we
         # can't measure this one – it still disturbs other measurements.
@@ -271,7 +297,9 @@ class PowerLearnerCoordinator:
         if (cancel := self._timers.pop(entity_id, None)) is not None:
             cancel()
 
-        self._pending[entity_id] = (now, power_before, event_type)
+        self._pending[entity_id] = (
+            now, power_before, event_type, brightness_level(old_state)
+        )
         _LOGGER.debug(
             "Pending: %s %s  power_before=%s  delay=%.1fs",
             entity_id, event_type, power_before, self.measure_delay,
@@ -293,7 +321,7 @@ class PowerLearnerCoordinator:
         if pending is None:
             return
 
-        ts_orig, power_before, event_type = pending
+        ts_orig, power_before, event_type, level_before = pending
         if ts_orig != trigger_ts:
             return  # a newer event replaced this one
         del self._pending[entity_id]
@@ -322,7 +350,13 @@ class PowerLearnerCoordinator:
         elif delta > MAX_VALID_DELTA:
             _LOGGER.debug("%s: delta %.1fW unrealistically large, discarding", entity_id, delta)
         else:
-            stats.add_measurement(delta, event_type, trigger_ts)
+            # On: the brightness it settled at; off: the one it had before
+            level = (
+                brightness_level(self.hass.states.get(entity_id))
+                if event_type == "on"
+                else level_before
+            )
+            stats.add_measurement(delta, event_type, trigger_ts, level)
             if len(sensors) > 1:
                 stats.add_phase_vote(strongest)
             # On-time from before the first learned value gets its energy now
@@ -401,12 +435,18 @@ class PowerLearnerCoordinator:
         values = self._read_power()
         return None if values is None else sum(values)
 
+    def power_at(self, entity_id: str, level: float | None) -> Optional[float]:
+        """Learned power of a device at a brightness level (None: not dimmable)."""
+        stats = self._stats.get(entity_id)
+        if stats is None:
+            return None
+        return stats.power_at(level, self.min_samples)
+
     def explained_power(self) -> float:
         """Sum of the learned power of all tracked devices that are on now."""
         total = 0.0
         for entity_id in self._on_since:
-            stats = self._stats.get(entity_id)
-            if stats is not None and (p := stats.estimated_power(self.min_samples)):
+            if p := self.power_at(entity_id, self._levels.get(entity_id)):
                 total += p
         return total
 
@@ -419,11 +459,18 @@ class PowerLearnerCoordinator:
         """Start or stop the on-time clock of a device."""
         is_on = new_state is not None and new_state.state == STATE_ON
         running = entity_id in self._on_since
+        level = brightness_level(new_state)
         if is_on and not running:
             self._on_since[entity_id] = now
+            self._levels[entity_id] = level
             self._notify_usage(entity_id)
         elif not is_on and running:
             self._account_usage(entity_id, now, restart=False)
+            self._notify_usage(entity_id)
+        elif is_on and level != self._levels.get(entity_id):
+            # Dimmed: book the time so far at the old brightness
+            self._account_usage(entity_id, now, restart=True)
+            self._levels[entity_id] = level
             self._notify_usage(entity_id)
 
     @callback
@@ -432,8 +479,11 @@ class PowerLearnerCoordinator:
         start = self._on_since.pop(entity_id, None)
         if start is None:
             return
+        level = self._levels.get(entity_id) if restart else self._levels.pop(entity_id, None)
         stats = self._get_or_create_stats(entity_id)
-        stats.add_usage((now - start).total_seconds(), stats.estimated_power(self.min_samples))
+        stats.add_usage(
+            (now - start).total_seconds(), stats.power_at(level, self.min_samples)
+        )
         if restart:
             self._on_since[entity_id] = now
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
