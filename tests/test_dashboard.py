@@ -80,3 +80,9 @@ async def test_dashboard_on_now_uses_brightness(hass: HomeAssistant, freezer) ->
     _, on_now, _, devices = _render_all(hass)
     assert "| Kitchen | 15.0 W |" in on_now
     assert "| Kitchen | 🟡 | 37.5 W |" in devices  # Learned Power: the average
+
+
+def test_view_file_matches_dashboard() -> None:
+    """docs/dashboard_view.yaml is the same view, for adding to a dashboard."""
+    view = yaml.safe_load((DASHBOARD.parent / "dashboard_view.yaml").read_text())
+    assert view == yaml.safe_load(DASHBOARD.read_text())["views"][0]

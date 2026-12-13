@@ -206,6 +206,10 @@ It shows:
 
 To add it: **Settings → Dashboards → Add dashboard → New dashboard from scratch**. Open the new dashboard, choose *⋮ → Edit dashboard → ⋮ → Raw configuration editor*, paste the file and save.
 
+**Only one view in a dashboard you already have:** use [`docs/dashboard_view.yaml`](docs/dashboard_view.yaml). Open the dashboard, choose ✏️ → **+** (add view) → *⋮ → Edit in YAML*, paste the file and save.
+
+Copy the file from its *Raw* view (or the raw link) so the indentation stays intact. On a phone, copying from the normal GitHub page often breaks it.
+
 The cards find all WattHound sensors on their own. Only the two *Unexplained power* cards name `sensor.watthound_unexplained_power`. Change it there if you renamed that sensor.
 
 ---
