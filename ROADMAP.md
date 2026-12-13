@@ -35,15 +35,21 @@
 - Learn how much the house power moves on its own (fridge compressor, pumps)
 - Reject measurements that are within that noise; helps small lamps (< 5 W) most
 
-## Coupled lights (2–4 lights switched together)
-Today every event of such lights is dirty, so they never learn. Ideas, from simple to smart:
+## Coupled lights (2–4 different lights switched together)
+Typical case: one HA automation turns on several *different* lights at once. Today every such event is dirty, so they never learn.
 
-- **A. Learn an HA light group as one device (manual):** mark a light group as "learn together"; WattHound learns the group and ignores its members
-- **B. Detect coupled sets automatically:** lights that switch together within ~2 s in ≥ 80 % of cases become one virtual device; HA `context` (same scene/automation) as an extra signal; history speeds up detection
-- **C. Equations instead of discarding:** every overlapping measurement is an equation ("lamp 1 + lamp 2 = 47 W"); with some single switches (app) the individual values are solved (non-negative least squares). Also helps with random overlaps, not only coupled lights
-- If lights *always* switch together only their sum is known: split equally (same model) or by PowerCalc ratio, marked "share estimated"
-- Result: every lamp keeps its own sensors (power, energy), with a flag whether its value is measured or a share
-- Open questions: how are they coupled (Zigbee binding, automation, scene, relay with several bulbs)? Same bulb model?
+**Detect the set**
+- Primary: HA `context`. All state changes from one automation run (or scene) share it, so the set is known from the first event, no statistics needed
+- Fallback for Zigbee bindings etc.: lights that switch together within ~2 s in ≥ 80 % of cases
+- Manual: mark an HA light group as "learn together"
+- The sum of a set is measured cleanly right away (one virtual "set" measurement)
+
+**Split the sum (different lamps, so not equally)**
+- Phases: with one sensor per phase (Shelly 3EM) each phase gives its own equation; lamps on different phases separate immediately
+- Equations instead of discarding: every overlapping measurement is an equation ("lamp 1 + lamp 2 = 47 W"); single switches (app, voice, wall switch), different off times (motion timeout) and different scene brightness add equations; solve with non-negative least squares. Also helps with random overlaps
+- Active calibration: on request or in a chosen quiet time window (night, nobody home), WattHound switches the lamps of a set one by one with a pause, only for lamps the user selected and only when nothing else switches and the base load is calm. Clean single values within a minute
+- Fallback: split by PowerCalc/model ratio, marked "share estimated"
+- Every lamp keeps its own sensors (power, energy) with a flag: measured, solved or estimated share
 
 ## More device types
 - `fan` (speeds, handled like brightness ranges)
