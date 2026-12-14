@@ -22,6 +22,9 @@
 ## Done in 0.5.1
 - Fix: dimmable lights learned before 0.3.0 were reported as changed (their old average was compared with one brightness range)
 
+## Done in 0.5.2
+- Fix: no energy jumps in the Energy Dashboard. History is used to learn power only; Estimated Energy and On Time count from setup onwards. On-time from before a power was learned is no longer credited afterwards (`uncounted_hours` removed)
+
 ## Safety principles (apply to every feature)
 - WattHound observes only. It never switches anything on its own. The only exception is a calibration run started manually by the user
 - Guard in CI: a test asserts that no service is called outside a calibration run
@@ -37,12 +40,6 @@
 - Meter unavailable or implausible (jumps, stale values): pause learning instead of learning garbage
 - No network or cloud access, no telemetry, everything stays local (`iot_class: calculated`, no requirements)
 - README note: estimated values, not for billing and not a protective function
-
-## Now – Bugfix: no energy jumps in the Energy Dashboard
-- Problem: "Learn from history" adds the past on-time as kWh to the counter in one go. HA books the whole amount into the hour of setup (big bar, earlier days empty). Same on every manual "Learn from history" run
-- Decision: history is used to learn power only. Estimated Energy and On Time start at 0 and count from setup onwards. No backfill of past kWh into the statistics (raw history is only 10 days anyway, `async_import_statistics` not worth the risk)
-- Same for `uncounted_hours`: on-time from before a power was learned is no longer credited in one go. Energy counts from the moment a power is known
-- Test: history run and first learned value must not change Estimated Energy / On Time
 
 ## Next – Measuring points (multi-phase, sub-meters, diagnostic entity)
 - Diagnostic entity per device showing the deepest measuring point that saw the change (e.g. "UV OG" instead of "HV Keller L1" when the sub-meter also sees it), vote share per point as attributes. Today only `phase`/`phase_sensor` attributes on the power sensor

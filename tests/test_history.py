@@ -89,12 +89,11 @@ async def test_first_start_learns_from_history(hass: HomeAssistant, freezer) -> 
     assert attrs["power_by_brightness"]["75-100%"] == 60.0
     assert attrs["power_by_brightness"]["25-50%"] == 15.0
 
-    # On-time from history: five on-periods of 21 s
-    on_hours = float(hass.states.get(ON_TIME).state)
-    assert on_hours == pytest.approx((4 * 21 + 21) / 3600, abs=0.01)
-    assert float(hass.states.get(ENERGY).state) > 0
+    # Only power is learned: no jump in energy or on-time
+    assert float(hass.states.get(ON_TIME).state) == 0.0
+    assert float(hass.states.get(ENERGY).state) == 0.0
     assert "8 clean measurements" in _message(hass)
-    assert "2 minutes of on-time" in _message(hass)
+    assert "count from setup onwards" in _message(hass)
 
     # Pressing the button again reads nothing twice
     await hass.services.async_call("button", "press", {"entity_id": BUTTON}, blocking=True)

@@ -375,12 +375,6 @@ class EstimatedEnergySensor(_UsageSensor):
         stats = self._coordinator.get_stats(self._tracked_entity_id)
         return 0.0 if stats is None else round(stats.energy_wh / 1000, 5)
 
-    @property
-    def extra_state_attributes(self) -> dict[str, Any]:
-        stats = self._coordinator.get_stats(self._tracked_entity_id)
-        pending = 0.0 if stats is None else stats.unpriced_seconds / 3600
-        # On-time not in the energy yet because no power has been learned
-        return {**super().extra_state_attributes, "uncounted_hours": round(pending, 2)}
 
 
 class OnTimeSensor(_UsageSensor):

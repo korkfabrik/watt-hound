@@ -55,10 +55,9 @@ class DeviceStats:
     max_samples: int = 30
     # Phase detection: clean measurements per power sensor (phase)
     phase_votes: dict[str, int] = field(default_factory=dict)
-    # Usage: total on-time, energy, and on-time before a value was learned
+    # Usage: total on-time and energy, both only ever counted forward
     on_seconds: float = 0.0
     energy_wh: float = 0.0
-    unpriced_seconds: float = 0.0
     # Dimmable lights: clean deltas per brightness range ("0" … "3")
     level_deltas: dict[str, list[float]] = field(default_factory=dict)
     # Measurements that disagree with the learned value: [delta, level]
@@ -224,22 +223,16 @@ class DeviceStats:
     # ------------------------------------------------------------------
 
     def add_usage(self, seconds: float, power_w: Optional[float]) -> None:
-        """Add on-time; energy at the learned power, or later once it is known."""
+        """Add on-time; energy at the learned power, nothing while none is known.
+
+        Never credited afterwards: a counter that jumps would put the whole
+        amount into one hour of the Energy Dashboard.
+        """
         if seconds <= 0:
             return
         self.on_seconds += seconds
-        if power_w is None:
-            self.unpriced_seconds += seconds
-        else:
+        if power_w is not None:
             self.energy_wh += power_w * seconds / 3600
-            self.credit_unpriced(power_w)
-
-    def credit_unpriced(self, power_w: Optional[float]) -> None:
-        """Count on-time from before the first learned value, once, at that value."""
-        if power_w is None or self.unpriced_seconds <= 0:
-            return
-        self.energy_wh += power_w * self.unpriced_seconds / 3600
-        self.unpriced_seconds = 0.0
 
     # ------------------------------------------------------------------
     # Derived statistics
@@ -372,7 +365,6 @@ class DeviceStats:
             "phase_votes": self.phase_votes,
             "on_seconds": round(self.on_seconds, 1),
             "energy_wh": round(self.energy_wh, 4),
-            "unpriced_seconds": round(self.unpriced_seconds, 1),
             "level_deltas": self.level_deltas,
             "pending_changes": self.pending_changes,
             "reference_pairs": self.reference_pairs,
@@ -389,7 +381,6 @@ class DeviceStats:
         obj.phase_votes = {str(k): int(v) for k, v in (data.get("phase_votes") or {}).items()}
         obj.on_seconds = float(data.get("on_seconds", 0.0))
         obj.energy_wh = float(data.get("energy_wh", 0.0))
-        obj.unpriced_seconds = float(data.get("unpriced_seconds", 0.0))
         obj.level_deltas = {
             str(k): [float(v) for v in values]
             for k, values in (data.get("level_deltas") or {}).items()

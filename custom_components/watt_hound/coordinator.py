@@ -429,8 +429,6 @@ class PowerLearnerCoordinator:
             self._add_reference(entity_id, stats, event_type, delta, ref_before)
             if len(sensors) > 1:
                 stats.add_phase_vote(strongest)
-            # On-time from before the first learned value gets its energy now
-            stats.credit_unpriced(stats.estimated_power(self.min_samples))
             _LOGGER.debug(
                 "%s: clean %s  delta=%.1fW on %s  samples=%d  confidence=%.2f",
                 entity_id, event_type, delta, measured,
@@ -635,13 +633,14 @@ class PowerLearnerCoordinator:
         return sorted(e for e in entities if self.is_tracked(e))
 
     def merge_history(
-        self, learned: dict[str, DeviceStats], usage: dict[str, list[tuple[float, float | None]]],
-        start: datetime,
+        self, learned: dict[str, DeviceStats], start: datetime
     ) -> None:
         """Add what was learned from history in front of the live data.
 
         History is older than every live measurement, so it goes first in the
-        rolling window and is the first to drop out.
+        rolling window and is the first to drop out. Only power is learned:
+        on-time and energy are not touched, so the Energy Dashboard gets no
+        jump in the hour of the run.
         """
         for entity_id, hist in learned.items():
             stats = self._get_or_create_stats(entity_id)
@@ -655,15 +654,9 @@ class PowerLearnerCoordinator:
             if stats.last_clean_ts is None:
                 stats.last_clean_ts = hist.last_clean_ts
             stats.trim()
-        for entity_id, periods in usage.items():
-            stats = self._get_or_create_stats(entity_id)
-            for seconds, level in periods:
-                stats.add_usage(seconds, stats.power_at(level, self.min_samples))
         self.history_start = min(self.history_start, start)
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
         self._notify_listeners()
-        for entity_id in set(learned) | set(usage):
-            self._notify_usage(entity_id)
 
     def add_new_entity_callback(self, cb: Callable[[str], None]) -> Callable[[], None]:
         """Called with the entity_id of every tracked entity that shows up."""

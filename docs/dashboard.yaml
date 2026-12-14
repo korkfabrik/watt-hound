@@ -31,7 +31,7 @@ views:
                   {%- if is_state(state_attr(e, 'tracked_entity'), 'on') %}
                     {%- set ns.on = ns.on + 1 %}
                   {%- endif %}
-                {%- elif state_attr(e, 'uncounted_hours') is not none %}
+                {%- elif state_attr(e, 'device_class') == 'energy' %}
                   {%- set ns.kwh = ns.kwh + states(e) | float(0) %}
                 {%- elif state_attr(e, 'explained_power') is not none %}
                   {%- set ns.u = e %}
@@ -126,7 +126,7 @@ views:
                   {%- set t = state_attr(e, 'tracked_entity') %}
                   {%- set u = namespace(kwh=0.0, h=0.0) %}
                   {%- for x in ents | select('is_state_attr', 'tracked_entity', t) %}
-                    {%- if state_attr(x, 'uncounted_hours') is not none %}
+                    {%- if state_attr(x, 'device_class') == 'energy' %}
                       {%- set u.kwh = states(x) | float(0) %}
                     {%- elif state_attr(x, 'device_class') == 'duration' %}
                       {%- set u.h = states(x) | float(0) %}

@@ -40,11 +40,11 @@ Turn dimmable lights on at different brightness levels now and then, so every ra
 
 ### Learning from history
 
-Home Assistant's recorder already holds your switch events and meter readings. On first setup, WattHound replays them with the same rules as live measuring (clean/dirty, phases, brightness), so devices often have values on day one. On-time and energy from that time are added too. A notification reports what was learned.
+Home Assistant's recorder already holds your switch events and meter readings. On first setup, WattHound replays them with the same rules as live measuring (clean/dirty, phases, brightness), so devices often have values on day one. Only the power is learned: energy and on-time count from setup onwards, so the Energy Dashboard gets no jump. A notification reports what was learned.
 
 - How far back: **History lookback** under *Configure* (default 30 days). The recorder keeps 10 days unless you changed `purge_keep_days`.
 - Run it again with the **Learn from history** button on the *WattHound* device, e.g. after raising the lookback.
-- Only the time before WattHound was set up is read, and every run continues further back. No switch event and no on-time is counted twice.
+- Only the time before WattHound was set up is read, and every run continues further back. No switch event is counted twice.
 
 ---
 
@@ -139,7 +139,7 @@ Attributes of the *Learned Power* sensor:
 - `phase`, `phase_sensor` – phase the device is on (only with one power sensor per phase; `null` until known)
 - `power_by_brightness` – power per brightness range (dimmable lights only)
 
-On-time is counted from the start, also before a device has a learned value. Once the value is known, that earlier on-time is added to the energy (attribute `uncounted_hours` shows how much is still waiting). Energy and on-time survive restarts.
+On-time is counted from setup, also before a device has a learned value. Energy is counted from the moment a value is known. Neither is ever credited afterwards: a counter that jumps would put the whole amount into one hour of the Energy Dashboard. Energy and on-time survive restarts, a reset and a changed device.
 
 **Not tracked automatically:** configuration and diagnostic switches (child lock, LED indicator, "do not disturb", ...), hidden or disabled entities (e.g. a switch shown as a light via *Change device type*), groups (light/switch groups, Hue rooms and zones) and lights/switches whose device already has its own power sensor (Shelly Plug, Shelly 1PM, ...). Sensors that earlier versions created for these are removed.
 

@@ -538,8 +538,11 @@ async def test_energy_and_on_time(hass: HomeAssistant, hass_storage, freezer) ->
     assert float(hass.states.get(ON_TIME).state) == 1.0
 
 
-async def test_energy_counts_time_before_learning(hass: HomeAssistant, freezer) -> None:
-    """On-time before the first learned value is counted once it is known."""
+async def test_energy_never_jumps_when_first_learned(hass: HomeAssistant, freezer) -> None:
+    """On-time before the first learned value is not priced afterwards.
+
+    Crediting it in one go would put it into one hour of the Energy Dashboard.
+    """
     await _setup(hass)
     hass.states.async_set("light.kitchen", "on")
     await hass.async_block_till_done()
@@ -547,7 +550,8 @@ async def test_energy_counts_time_before_learning(hass: HomeAssistant, freezer) 
     hass.states.async_set("light.kitchen", "off")
     await hass.async_block_till_done()
     assert float(hass.states.get(ENERGY).state) == 0.0
-    assert hass.states.get(ENERGY).attributes["uncounted_hours"] == 1.0
+    assert float(hass.states.get(ON_TIME).state) == 1.0  # on-time counts anyway
+    assert "uncounted_hours" not in hass.states.get(ENERGY).attributes
 
     # Now learn 60 W (3 clean samples), the kitchen is on for 10 s of it
     hass.states.async_set(METER, "200", W)
@@ -556,10 +560,10 @@ async def test_energy_counts_time_before_learning(hass: HomeAssistant, freezer) 
     hass.states.async_set("light.kitchen", "off")
     await hass.async_block_till_done()
 
-    energy = hass.states.get(ENERGY)
-    assert energy.attributes["uncounted_hours"] == 0.0
-    # 1 h + 10 s at 60 W
-    assert abs(float(energy.state) - 60 * (3600 + 10) / 3600 / 1000) < 1e-4
+    # Only the time after the value was learned: the kitchen was on for at
+    # most 10 s of the learning switches, the earlier hour stays unpriced
+    energy = float(hass.states.get(ENERGY).state)
+    assert 0 < energy <= 60 * 10 / 3600 / 1000 + 1e-6
 
 
 async def test_usage_survives_reload(hass: HomeAssistant, hass_storage, freezer) -> None:

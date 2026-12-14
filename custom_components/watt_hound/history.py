@@ -4,8 +4,9 @@ Learn from the recorder history.
 Replays the switch events of the tracked lights and switches from the time
 before WattHound was set up, with the same rules as live measuring: power
 change per phase after `measure_delay`, dirty when another device switched
-within `clean_window`, brightness for dimmable lights. On-time (and with it
-energy) is taken from history too.
+within `clean_window`, brightness for dimmable lights. Only power is learned:
+on-time and energy count from setup onwards, so the Energy Dashboard never
+gets a jump.
 
 Only the time before `coordinator.history_start` is read, and that moves back
 with every run, so no switch event is counted twice.
@@ -44,7 +45,6 @@ class HistoryResult:
     clean: int = 0
     dirty: int = 0
     devices: int = 0
-    on_seconds: float = 0.0
     error: str | None = None
 
 
@@ -70,12 +70,9 @@ def _ts(state: dict[str, Any]) -> datetime:
     return dt_util.utc_from_timestamp(state["lu"])
 
 
-def _switch_events(
-    history: dict[str, list[dict[str, Any]]], end: datetime
-) -> tuple[list[_Event], dict[str, list[tuple[float, float | None]]]]:
-    """Switch events and on-periods (seconds, brightness) per device."""
+def _switch_events(history: dict[str, list[dict[str, Any]]]) -> list[_Event]:
+    """Switch and dim events of all devices, oldest first."""
     events: list[_Event] = []
-    usage: dict[str, list[tuple[float, float | None]]] = {}
     for entity_id, states in history.items():
         for prev, new in zip(states, states[1:]):
             old_s, new_s = prev.get("s"), new.get("s")
@@ -86,15 +83,8 @@ def _switch_events(
                 events.append(_Event(ts, entity_id, "off", _level(prev, entity_id)))
             elif old_s == new_s == STATE_ON and _level(prev, entity_id) != _level(new, entity_id):
                 events.append(_Event(ts, entity_id, "dim", _level(new, entity_id)))
-        for cur, nxt in zip(states, [*states[1:], None]):
-            if cur.get("s") != STATE_ON:
-                continue
-            until = _ts(nxt) if nxt is not None else end
-            seconds = (until - _ts(cur)).total_seconds()
-            if seconds > 0:
-                usage.setdefault(entity_id, []).append((seconds, _level(cur, entity_id)))
     events.sort(key=lambda e: e.ts)
-    return events, usage
+    return events
 
 
 class _Series:
@@ -157,10 +147,9 @@ async def async_learn_from_history(
     switch_history = await recorder.async_add_executor_job(
         partial(_fetch, hass, start, end, entities, attributes=True)
     )
-    events, usage = _switch_events(switch_history, end)
+    events = _switch_events(switch_history)
     result = HistoryResult(
         start=min((_ts(s[0]) for s in switch_history.values() if s), default=None),
-        on_seconds=sum(sec for periods in usage.values() for sec, _ in periods),
     )
 
     learned: dict[str, DeviceStats] = {}
@@ -205,9 +194,9 @@ async def async_learn_from_history(
                         learned, phase_of, result, coordinator.max_samples)
         chunk_start = chunk_end
 
-    coordinator.merge_history(learned, usage, start)
+    coordinator.merge_history(learned, start)
     await coordinator.async_save()  # history_start must not get lost
-    result.devices = len({e.entity_id for e in measurable} | set(usage))
+    result.devices = len({e.entity_id for e in measurable})
     _LOGGER.info(
         "WattHound learned from history since %s: %d switch events, %d clean, %d dirty",
         result.start, result.events, result.clean, result.dirty,
