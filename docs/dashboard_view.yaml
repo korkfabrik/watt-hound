@@ -99,7 +99,7 @@ sections:
           | {{ r.name }} | {{ (100 * r.c) | round(0) }} % | {{ r.n }} | {{ r.dirty }} |
           {%- endfor %}
 
-          *Switch these on and off a few times while nothing else changes.*
+          *Switch these on and off a few times while nothing else changes. Lights that always switch together: switch each one on its own now and then.*
           {%- else %}
           All devices are learned.
           {%- endif %}
@@ -128,15 +128,19 @@ sections:
                 {%- endif %}
               {%- endfor %}
               {%- if 'phase' in states[e].attributes %}{% set ns.phases = true %}{% endif %}
-              {%- set ns.rows = ns.rows + [dict(name=state_attr(t, 'friendly_name') or t, on=is_state(t, 'on'), w=states(e) | float(-1), c=state_attr(e, 'confidence'), phase=state_attr(e, 'phase') or '–', kwh=u.kwh, h=u.h)] %}
+              {%- set ns.rows = ns.rows + [dict(name=state_attr(t, 'friendly_name') or t, on=is_state(t, 'on'), w=states(e) | float(-1), c=state_attr(e, 'confidence'), phase=state_attr(e, 'phase') or '–', calc=state_attr(e, 'source') in ['solved', 'estimated'], kwh=u.kwh, h=u.h)] %}
             {%- endif %}
           {%- endfor %}
           {%- if ns.rows %}
           | Device | | Learned | Confidence |{{ ' Phase |' if ns.phases }} Energy | On time |
           |:--|:-:|--:|--:|{{ ':-:|' if ns.phases }}--:|--:|
           {%- for r in ns.rows | sort(attribute='kwh', reverse=true) %}
-          | {{ r.name }} | {{ '🟡' if r.on else '⚫' }} | {{ r.w | round(1) ~ ' W' if r.w >= 0 else '–' }} | {{ (100 * r.c) | round(0) }} % |{{ ' ' ~ r.phase ~ ' |' if ns.phases }} {{ r.kwh | round(2) }} kWh | {{ r.h | round(1) }} h |
+          | {{ r.name }} | {{ '🟡' if r.on else '⚫' }} | {{ ('≈ ' if r.calc) ~ (r.w | round(1)) ~ ' W' if r.w >= 0 else '–' }} | {{ (100 * r.c) | round(0) }} % |{{ ' ' ~ r.phase ~ ' |' if ns.phases }} {{ r.kwh | round(2) }} kWh | {{ r.h | round(1) }} h |
           {%- endfor %}
+          {%- if ns.rows | selectattr('calc') | list %}
+
+          *≈ calculated from moments with several devices (synced lights)*
+          {%- endif %}
           {%- else %}
           No WattHound devices yet.
           {%- endif %}

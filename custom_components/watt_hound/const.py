@@ -12,6 +12,7 @@ CONF_TRACK_SWITCHES = "track_switches"
 CONF_EXCLUDED_ENTITIES = "excluded_entities"
 CONF_HISTORY_DAYS = "history_days"
 CONF_VALIDATE_METERED = "validate_metered"
+CONF_ENERGY_MIN_CONFIDENCE = "energy_min_confidence"
 
 # Defaults – tuned for a Shelly 3EM reporting every ~2s
 DEFAULT_MEASURE_DELAY = 4       # seconds to wait before sampling after a switch event
@@ -43,6 +44,9 @@ ATTR_POWER_BY_BRIGHTNESS = "power_by_brightness"
 ATTR_REFERENCE_POWER = "reference_power"
 ATTR_REFERENCE_SENSOR = "reference_sensor"
 ATTR_ACCURACY = "accuracy"
+ATTR_SOURCE = "source"
+ATTR_SYNCED_WITH = "synced_with"
+ATTR_GROUP_COUNT = "group_measurements"
 
 # Usage accounting (energy / on-time): interval for running devices
 USAGE_INTERVAL = 60  # seconds
@@ -62,6 +66,27 @@ CHANGE_SHARE = 0.3
 CHANGE_MIN_W = 3.0
 CHANGE_SPREAD = 1.25
 EVENT_POWER_CHANGED = "watt_hound_power_changed"
+
+# Synced lights: switch events of several devices this close together (s), or
+# of one automation run / scene up to the clean window apart, are measured as
+# one group. Partners shown as "synced_with" switch together at least this
+# share of the time.
+SYNC_GAP = 2.0
+SYNC_SHARE = 0.8
+SYNC_MIN_EVENTS = 3
+
+# Where a device's power comes from
+SOURCE_MEASURED = "measured"  # switched alone often enough
+SOURCE_SOLVED = "solved"  # from group measurements and the other members
+SOURCE_ESTIMATED = "estimated"  # share of a group sum, members never seen apart
+SOLVED_CONFIDENCE = 0.8  # confidence factor for solved values
+ESTIMATED_CONFIDENCE = 0.3  # confidence cap for estimated shares
+
+# Confidence: measurements older than AGE_FULL_DAYS count less, down to
+# AGE_MIN_FACTOR at AGE_ZERO_DAYS
+AGE_FULL_DAYS = 30
+AGE_ZERO_DAYS = 180
+AGE_MIN_FACTOR = 0.5
 
 # Accuracy check: learned/reference outside this band hints at the timing
 TIMING_HINT_LOW = 0.85

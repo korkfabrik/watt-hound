@@ -64,11 +64,13 @@ async def _record_past(hass, freezer):
         await _switch(hass, freezer, "light.kitchen", "off", 200)
     await _switch(hass, freezer, "light.kitchen", "on", 215, 64)
     await _switch(hass, freezer, "light.kitchen", "off", 200)
-    # Kitchen and hall together: dirty
+    # Hall a few seconds before the kitchen: dirty
     _light(hass, "light.hall", "on")
+    await _step(hass, freezer, 3)
     await _switch(hass, freezer, "light.kitchen", "on", 290, 255)
     _light(hass, "light.hall", "off")
-    await _switch(hass, freezer, "light.kitchen", "off", 200, pause=3600 - 22)
+    await _step(hass, freezer, 3)
+    await _switch(hass, freezer, "light.kitchen", "off", 200, pause=3600 - 28)
     await async_wait_recording_done(hass)
 
 
@@ -125,3 +127,33 @@ async def test_history_does_not_repeat_live_time(
     await hass.services.async_call("button", "press", {"entity_id": BUTTON}, blocking=True)
     await hass.async_block_till_done()
     assert hass.states.get(LEARNED).attributes["sample_count"] == 0
+
+
+async def test_history_learns_synced_lights(hass: HomeAssistant, freezer) -> None:
+    """Hall alone and together with the wardrobe: the wardrobe is solved."""
+    start = dt_util.utcnow()
+    freezer.move_to(start - timedelta(days=5))
+    hass.states.async_set(METER, "200", W)
+    for entity in ("light.kitchen", "light.hall", "light.wardrobe"):
+        _light(hass, entity, "off")
+    await _step(hass, freezer, 60)
+    for _ in range(3):
+        await _switch(hass, freezer, "light.hall", "on", 240)
+        await _switch(hass, freezer, "light.hall", "off", 200)
+        _light(hass, "light.wardrobe", "on")
+        await _switch(hass, freezer, "light.hall", "on", 260)
+        _light(hass, "light.wardrobe", "off")
+        await _switch(hass, freezer, "light.hall", "off", 200)
+    await _step(hass, freezer, 3600)
+    await async_wait_recording_done(hass)
+    freezer.move_to(start)
+
+    await _setup(hass)
+    await hass.async_block_till_done()
+
+    state = hass.states.get("sensor.wardrobe_learned_power")
+    assert float(state.state) == 20.0
+    assert state.attributes["source"] == "solved"
+    assert state.attributes["synced_with"] == ["light.hall"]
+    assert float(hass.states.get("sensor.hall_learned_power").state) == 40.0
+    assert "6 moments with several devices" in _message(hass)

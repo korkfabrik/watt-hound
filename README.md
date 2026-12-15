@@ -18,7 +18,9 @@ No manual configuration per device. No fixed profiles. It learns from your actua
 
 ### Dirty detection
 
-If two devices switch within the clean window of each other, both measurements are marked **dirty** and discarded. This prevents overlap contamination. Over time, every device will accumulate enough clean measurements.
+If two devices switch a few seconds apart, within the clean window of each other, both measurements are marked **dirty** and discarded. This prevents overlap contamination. Over time, every device will accumulate enough clean measurements.
+
+Devices that switch in the **same moment** are different: see [Synced lights](#synced-lights).
 
 ### One sensor per phase
 
@@ -38,9 +40,23 @@ For lights with a brightness, WattHound stores the brightness with every measure
 
 Turn dimmable lights on at different brightness levels now and then, so every range gets its own measurements.
 
+### Synced lights
+
+Lights switched together by an automation (entrance switch → wardrobe and hallway), a scene, a Zigbee binding or two people at once used to end up as dirty measurements forever. WattHound measures them as a **group** instead:
+
+- Switch events within 2 seconds of each other form one moment. Events of the same automation run or scene (Home Assistant passes them the same *context*) also count as one moment if the automation waits a few seconds in between.
+- The meter change of that moment is the sum of the members' power. Each such group measurement is kept, like a clean measurement of a single device.
+- Members that are also switched on their own now and then (by app, voice, a motion timeout, a different off time) are measured alone. From the group measurements and those, WattHound calculates the others by least squares, e.g. hallway alone 40 W, hallway + wardrobe 60 W → wardrobe 20 W.
+- With one power sensor per phase, members on different, known phases are measured separately right away.
+- Members that are never switched apart only have a known sum. It is shared out evenly, with low confidence.
+
+The *Learned Power* sensor says where its value comes from (attribute `source`): `measured` (alone), `solved` (calculated exactly from group measurements) or `estimated` (share of a sum). `synced_with` lists the devices it usually switches with. The dashboard marks calculated values with ≈.
+
+To make an estimated share exact, switch one of the lights on its own a few times.
+
 ### Learning from history
 
-Home Assistant's recorder already holds your switch events and meter readings. On first setup, WattHound replays them with the same rules as live measuring (clean/dirty, phases, brightness), so devices often have values on day one. Only the power is learned: energy and on-time count from setup onwards, so the Energy Dashboard gets no jump. A notification reports what was learned.
+Home Assistant's recorder already holds your switch events and meter readings. On first setup, WattHound replays them with the same rules as live measuring (clean/dirty, phases, brightness, synced lights), so devices often have values on day one. Only the power is learned: energy and on-time count from setup onwards, so the Energy Dashboard gets no jump. A notification reports what was learned.
 
 - How far back: **History lookback** under *Configure* (default 30 days). The recorder keeps 10 days unless you changed `purge_keep_days`.
 - Run it again with the **Learn from history** button on the *WattHound* device, e.g. after raising the lookback.
@@ -130,7 +146,10 @@ The device **WattHound** has these as well:
 
 Attributes of the *Learned Power* sensor:
 
-- `confidence` – 0.0 to 1.0, rises with more consistent measurements
+- `confidence` – 0.0 to 1.0: rises with the number of measurements, falls with their spread around the median (per brightness range for dimmable lights) and with their age (measurements older than 30 days count less, down to half at 180 days). Values calculated from group measurements are capped: 80 % for `solved`, 30 % for `estimated`
+- `source` – `measured`, `solved` or `estimated`, see [Synced lights](#synced-lights)
+- `synced_with` – devices that switch in the same moment as this one at least 80 % of the time
+- `group_measurements` – moments measured together with other devices
 - `sample_count` – total clean samples collected
 - `on_delta_avg` – average measured delta on turn-on
 - `off_delta_avg` – average measured delta on turn-off
@@ -188,6 +207,8 @@ The accuracy of these devices tells you how well WattHound works for the others 
 Add the **Estimated Energy** sensors under **Settings → Energy → Individual devices**. No helper or YAML is needed.
 
 The energy is an estimate: the learned power times the on-time. Do not use the *Learned Power* sensor for energy: it keeps its value while the device is off.
+
+**Energy only from confidence** under *Configure* (default 0 = always): energy counts only once a device's confidence reaches this value. Counting starts at that moment; the time before is not added afterwards, so the Energy Dashboard gets no jump.
 
 ---
 

@@ -17,11 +17,15 @@ Dimmable lights: the brightness is stored with every measurement, and the
 power at the current brightness is used for the estimate and the energy.
 Dimming while on is no measurement of its own, but it disturbs the
 measurements of other devices like a switch event does.
+
+Synced lights: devices that switch in the same moment (automation, scene,
+binding) are measured as a group; see measure.py and groups.py.
 """
 from __future__ import annotations
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Optional
 
@@ -35,6 +39,7 @@ from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_CLEAN_WINDOW,
+    CONF_ENERGY_MIN_CONFIDENCE,
     CONF_EXCLUDED_ENTITIES,
     CONF_MAX_SAMPLES,
     CONF_MEASURE_DELAY,
@@ -42,6 +47,7 @@ from .const import (
     CONF_TRACK_LIGHTS,
     CONF_TRACK_SWITCHES,
     CONF_VALIDATE_METERED,
+    BRIGHTNESS_BUCKETS,
     DEFAULT_CLEAN_WINDOW,
     DEFAULT_MAX_SAMPLES,
     DEFAULT_MEASURE_DELAY,
@@ -53,12 +59,20 @@ from .const import (
     PHASE_MIN_SHARE,
     PHASE_MIN_VOTES,
     SAVE_DELAY,
+    SOURCE_ESTIMATED,
+    SOURCE_MEASURED,
+    SOURCE_SOLVED,
     STORAGE_KEY,
     STORAGE_VERSION,
+    SYNC_GAP,
+    SYNC_MIN_EVENTS,
+    SYNC_SHARE,
     USAGE_INTERVAL,
     power_sensors,
 )
-from .statistics import DeviceStats
+from .groups import GroupStore, Solved, solve
+from .measure import Equation, Location, SwitchEvent, Topology, joins, measure_cluster
+from .statistics import DeviceStats, bucket_of, interpolate
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -79,49 +93,43 @@ def is_group_state(state: State) -> bool:
     return bool(attrs.get("entity_id")) or bool(attrs.get("is_hue_group"))
 
 
-# Pending event: entity_id → (timestamp, power per sensor before, event_type,
-# brightness before the event, own power sensor before the event)
-PendingEvent = tuple[datetime, list[float], str, float | None, float | None]
-
 ALL = "*"  # key for usage listeners that want every device
 
 
-def read_deltas(
-    deltas: list[float], sensors: list[str], phase: str | None
-) -> tuple[str, float, str]:
-    """(sensor measured, its delta, strongest sensor) for one switch event.
+@dataclass(eq=False)
+class _Moment:
+    """Switch events of one moment, waiting for the meter to settle."""
 
-    With a known phase only that phase is read; other phases are just noise.
-    """
-    strongest = sensors[max(range(len(deltas)), key=deltas.__getitem__)]
-    measured = phase if phase is not None else strongest
-    return measured, deltas[sensors.index(measured)], strongest
+    events: list[SwitchEvent]
+    before: list[float]  # power per sensor at the first event
+    refs: dict[str, float | None] = field(default_factory=dict)  # own sensor before
+    cancel: CALLBACK_TYPE | None = None
 
 
-def overlaps(
-    entity_id: str,
-    ts: datetime,
-    phase: str | None,
-    events: list[tuple[datetime, str]],
-    clean_window: float,
-    phase_of: Callable[[str], str | None],
-) -> bool:
-    """True if another device switched within clean_window of ts.
-
-    Once both devices have a known phase, a switch on another phase does not
-    count: it does not show up on this device's phase.
-    """
-    for evt_ts, evt_entity in events:
-        if evt_entity == entity_id:
-            continue
-        if abs((evt_ts - ts).total_seconds()) > clean_window:
-            continue
-        if phase is not None:
-            other_phase = phase_of(evt_entity)
-            if other_phase is not None and other_phase != phase:
-                continue
-        return True
-    return False
+def apply_equation(
+    eq: Equation,
+    stats_of: Callable[[str], DeviceStats],
+    groups: GroupStore,
+    measure: Callable[[SwitchEvent, DeviceStats, float], None],
+) -> None:
+    """One equation of a measured moment: single measurement or group."""
+    if len(eq.members) == 1:
+        event = eq.members[0]
+        measure(event, stats_of(event.entity_id), event.sign * eq.value)
+        return
+    if abs(eq.value) > MAX_VALID_DELTA:
+        return
+    if len({e.sign for e in eq.members}) == 1 and eq.members[0].sign * eq.value < MIN_VALID_DELTA:
+        return  # nothing (or the wrong way) measured
+    groups.add(
+        [
+            (e.entity_id, e.sign, None if e.level is None else bucket_of(e.level))
+            for e in eq.members
+        ],
+        eq.value,
+    )
+    for event in eq.members:
+        stats_of(event.entity_id).group_count += 1
 
 
 class PowerLearnerCoordinator:
@@ -142,9 +150,10 @@ class PowerLearnerCoordinator:
         self.is_new = False  # nothing stored yet: first start of this entry
         self.history_running = False
         self._stats: dict[str, DeviceStats] = {}
-        self._pending: dict[str, PendingEvent] = {}
-        self._timers: dict[str, CALLBACK_TYPE] = {}
-        self._recent_events: list[tuple[datetime, str]] = []  # (ts, entity_id)
+        self._groups = GroupStore(self.max_samples)
+        self._solution: dict[str, dict[int | None, Solved]] | None = None
+        self._moments: list[_Moment] = []
+        self._recent_events: list[SwitchEvent] = []
         self._on_since: dict[str, datetime] = {}  # running devices
         self._levels: dict[str, float | None] = {}  # brightness of running devices
         self._unsub: list[CALLBACK_TYPE] = []
@@ -178,6 +187,15 @@ class PowerLearnerCoordinator:
     @property
     def max_samples(self) -> int:
         return int(self._config.get(CONF_MAX_SAMPLES, DEFAULT_MAX_SAMPLES))
+
+    @property
+    def energy_min_confidence(self) -> float:
+        """Energy only counts at this confidence (0 – 1) or more."""
+        return float(self._config.get(CONF_ENERGY_MIN_CONFIDENCE, 0)) / 100
+
+    @property
+    def topology(self) -> Topology:
+        return Topology(self.power_sensors)
 
     @property
     def validate_metered(self) -> bool:
@@ -303,10 +321,10 @@ class PowerLearnerCoordinator:
         for unsub in self._unsub:
             unsub()
         self._unsub.clear()
-        for cancel in self._timers.values():
-            cancel()
-        self._timers.clear()
-        self._pending.clear()
+        for moment in self._moments:
+            if moment.cancel is not None:
+                moment.cancel()
+        self._moments.clear()
         self._new_entity_callbacks.clear()
         now = dt_util.utcnow()
         for entity_id in list(self._on_since):
@@ -336,16 +354,19 @@ class PowerLearnerCoordinator:
 
         old = old_state.state
         new = new_state.state
+        context = new_state.context
         if old == STATE_OFF and new == STATE_ON:
-            event_type = "on"
+            event = SwitchEvent(now, entity_id, "on", None, context.id, context.parent_id)
         elif old == STATE_ON and new == STATE_OFF:
-            event_type = "off"
+            event = SwitchEvent(
+                now, entity_id, "off", brightness_level(old_state), context.id, context.parent_id
+            )
         elif old == new == STATE_ON and (
             brightness_level(old_state) != brightness_level(new_state)
         ):
             # Dimmed while on: changes the power, so it spoils the
             # measurements of devices switched around the same time.
-            self._recent_events.append((now, entity_id))
+            self._recent_events.append(SwitchEvent(now, entity_id, "dim"))
             self._prune_recent_events(now)
             return
         else:
@@ -353,91 +374,113 @@ class PowerLearnerCoordinator:
 
         # Register in recent-events list (for dirty detection) even if we
         # can't measure this one – it still disturbs other measurements.
-        self._recent_events.append((now, entity_id))
+        self._recent_events.append(event)
         self._prune_recent_events(now)
 
-        power_before = self._read_power()
-        if power_before is None:
-            _LOGGER.debug("Power sensor unavailable, skipping %s", entity_id)
-            return
-
-        # A newer event for the same entity replaces the older pending one
-        if (cancel := self._timers.pop(entity_id, None)) is not None:
-            cancel()
-
         ref = self.reference_sensor(entity_id)
-        self._pending[entity_id] = (
-            now, power_before, event_type, brightness_level(old_state),
-            self._read_sensor(ref) if ref else None,
-        )
+        ref_before = self._read_sensor(ref) if ref else None
+
+        moment = self._moments[-1] if self._moments else None
+        if moment is not None and all(e.entity_id == entity_id for e in moment.events):
+            # Switched again before measured: the newer event replaces it
+            if moment.cancel is not None:
+                moment.cancel()
+            self._moments.remove(moment)
+            moment = None
+        if moment is not None and joins(moment.events, event, SYNC_GAP, self.measure_delay):
+            # Same moment as the last one (sync automation, scene, binding)
+            moment.events.append(event)
+            if moment.cancel is not None:
+                moment.cancel()
+        else:
+            power_before = self._read_power()
+            if power_before is None:
+                _LOGGER.debug("Power sensor unavailable, skipping %s", entity_id)
+                return
+            moment = _Moment([event], power_before)
+            self._moments.append(moment)
+        moment.refs[entity_id] = ref_before
         _LOGGER.debug(
-            "Pending: %s %s  power_before=%s  delay=%.1fs",
-            entity_id, event_type, power_before, self.measure_delay,
+            "Pending: %s %s  power_before=%s  delay=%.1fs  moment of %d",
+            entity_id, event.kind, moment.before, self.measure_delay, len(moment.events),
         )
 
         @callback
         def _finalise(_now: datetime) -> None:
-            self._timers.pop(entity_id, None)
-            self._finalise(entity_id, now)
+            moment.cancel = None
+            self._finalise(moment)
 
-        self._timers[entity_id] = async_call_later(
-            self.hass, self.measure_delay, _finalise
-        )
+        moment.cancel = async_call_later(self.hass, self.measure_delay, _finalise)
 
     @callback
-    def _finalise(self, entity_id: str, trigger_ts: datetime) -> None:
-        """Read power after delay and decide clean/dirty."""
-        pending = self._pending.get(entity_id)
-        if pending is None:
+    def _finalise(self, moment: _Moment) -> None:
+        """Read power after delay, decide clean/dirty, learn."""
+        if moment not in self._moments:
             return
+        self._moments.remove(moment)
 
-        ts_orig, power_before, event_type, level_before, ref_before = pending
-        if ts_orig != trigger_ts:
-            return  # a newer event replaced this one
-        del self._pending[entity_id]
-
-        power_after = self._read_power()
-        if power_after is None or len(power_after) != len(power_before):
-            return
-
-        # Change per power sensor, positive = "how much did it draw"
-        sign = -1 if event_type == "off" else 1
-        deltas = [sign * (a - b) for a, b in zip(power_after, power_before)]
-
-        stats = self._get_or_create_stats(entity_id)
+        after = self._read_power()
         sensors = self.power_sensors
-        phase = self.phase_of(entity_id)
-        measured, delta, strongest = read_deltas(deltas, sensors, phase)
+        raw = (
+            None if after is None or len(after) != len(moment.before)
+            else {s: a - b for s, a, b in zip(sensors, after, moment.before)}
+        )
+        for event in moment.events:
+            if event.kind == "on":  # the brightness it settled at
+                event.level = brightness_level(self.hass.states.get(event.entity_id))
 
-        if self._is_dirty(entity_id, ts_orig, phase):
-            stats.add_dirty()
-            _LOGGER.debug("%s: dirty event (overlapping switches), skipping", entity_id)
-        elif delta < MIN_VALID_DELTA:
-            _LOGGER.debug("%s: delta %.1fW too small, discarding", entity_id, delta)
-        elif delta > MAX_VALID_DELTA:
-            _LOGGER.debug("%s: delta %.1fW unrealistically large, discarding", entity_id, delta)
-        else:
-            # On: the brightness it settled at; off: the one it had before
-            level = (
-                brightness_level(self.hass.states.get(entity_id))
-                if event_type == "on"
-                else level_before
-            )
-            change = stats.observe(delta, event_type, trigger_ts, level, self.min_samples)
-            if change is not None:
-                self._report_change(entity_id, *change)
-            self._add_reference(entity_id, stats, event_type, delta, ref_before)
-            if len(sensors) > 1:
-                stats.add_phase_vote(strongest)
-            _LOGGER.debug(
-                "%s: clean %s  delta=%.1fW on %s  samples=%d  confidence=%.2f",
-                entity_id, event_type, delta, measured,
-                stats.sample_count, stats.confidence(self.min_samples),
-            )
+        members = {e.entity_id for e in moment.events}
+        for entity_id in members:
+            self._get_or_create_stats(entity_id).add_switch(sorted(members - {entity_id}))
+
+        result = measure_cluster(
+            moment.events, raw, self._recent_events, self.clean_window,
+            self.measure_delay, self.topology, self.location_of,
+        )
+        if result.status == "dirty":
+            for entity_id in members:
+                self._get_or_create_stats(entity_id).add_dirty()
+            _LOGGER.debug("%s: dirty (overlapping switches), skipping", ", ".join(sorted(members)))
+        elif result.status == "measured":
+
+            def _measure(event: SwitchEvent, stats: DeviceStats, delta: float) -> None:
+                self._measure_single(
+                    event, stats, delta, moment.refs.get(event.entity_id),
+                    result.strongest if len(moment.events) == 1 else None,
+                )
+
+            for eq in result.equations:
+                apply_equation(eq, self._get_or_create_stats, self._groups, _measure)
+            self._solution = None
 
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
         self._notify_listeners()
-        self._notify_usage(entity_id)
+        for entity_id in members:
+            self._notify_usage(entity_id)
+
+    @callback
+    def _measure_single(
+        self, event: SwitchEvent, stats: DeviceStats, delta: float,
+        ref_before: float | None, vote: str | None,
+    ) -> None:
+        """A clean measurement of one device."""
+        entity_id = event.entity_id
+        if delta < MIN_VALID_DELTA:
+            _LOGGER.debug("%s: delta %.1fW too small, discarding", entity_id, delta)
+            return
+        if delta > MAX_VALID_DELTA:
+            _LOGGER.debug("%s: delta %.1fW unrealistically large, discarding", entity_id, delta)
+            return
+        change = stats.observe(delta, event.kind, event.ts, event.level, self.min_samples)
+        if change is not None:
+            self._report_change(entity_id, *change)
+        self._add_reference(entity_id, stats, event.kind, delta, ref_before)
+        if vote is not None and len(self.power_sensors) > 1:
+            stats.add_phase_vote(vote)
+        _LOGGER.debug(
+            "%s: clean %s  delta=%.1fW  samples=%d  confidence=%.2f",
+            entity_id, event.kind, delta, stats.sample_count, stats.confidence(self.min_samples),
+        )
 
     def _add_reference(
         self, entity_id: str, stats: DeviceStats, event_type: str,
@@ -480,6 +523,8 @@ class PowerLearnerCoordinator:
         if stats is None:
             return
         stats.reset()
+        self._groups.drop(entity_id)
+        self._solution = None
         _LOGGER.info("%s: learned power reset", entity_id)
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
         self._notify_listeners()
@@ -498,18 +543,14 @@ class PowerLearnerCoordinator:
     # Dirty detection
     # ------------------------------------------------------------------
 
-    def _is_dirty(self, entity_id: str, ts: datetime, phase: str | None) -> bool:
-        """True if another entity switched within clean_window of ts."""
-        return overlaps(
-            entity_id, ts, phase, self._recent_events, self.clean_window, self.phase_of
-        )
-
     def _prune_recent_events(self, now: datetime) -> None:
         # Keep enough history: an event may be finalised measure_delay after it
         # happened and then look back clean_window seconds.
         keep = self.clean_window + self.measure_delay + 1
+        if self._moments:  # a long moment needs the events since its start
+            now = min(now, self._moments[0].events[0].ts)
         cutoff = now - timedelta(seconds=keep)
-        self._recent_events = [(t, e) for t, e in self._recent_events if t > cutoff]
+        self._recent_events = [e for e in self._recent_events if e.ts > cutoff]
 
     def phase_of(self, entity_id: str) -> str | None:
         """Power sensor (phase) the device is on, None if unknown or single sensor."""
@@ -517,6 +558,14 @@ class PowerLearnerCoordinator:
         if stats is None:
             return None
         return stats.phase(self.power_sensors, PHASE_MIN_VOTES, PHASE_MIN_SHARE)
+
+    def location_of(self, entity_id: str) -> Location | None:
+        """Measuring point(s) a device's power is read from, None if unknown."""
+        sensors = self.power_sensors
+        if len(sensors) == 1:
+            return frozenset(sensors)
+        phase = self.phase_of(entity_id)
+        return None if phase is None else frozenset([phase])
 
     # ------------------------------------------------------------------
     # Power sensor reading
@@ -546,12 +595,72 @@ class PowerLearnerCoordinator:
         values = self._read_power()
         return None if values is None else sum(values)
 
+    # ------------------------------------------------------------------
+    # Learned power: own measurements first, then group measurements
+    # ------------------------------------------------------------------
+
+    def solution(self) -> dict[str, dict[int | None, Solved]]:
+        """Power of devices only measured together with others (cached)."""
+        if self._solution is None:
+            min_samples = self.min_samples
+
+            def known(entity_id: str, bucket: int | None) -> float | None:
+                stats = self._stats.get(entity_id)
+                if stats is None:
+                    return None
+                level = None if bucket is None else (bucket + 0.5) / BRIGHTNESS_BUCKETS
+                return stats.power_at(level, min_samples)
+
+            self._solution = solve(self._groups, known, min_samples)
+        return self._solution
+
+    def _group_power(self, entity_id: str, level: float | None) -> Optional[float]:
+        values = self.solution().get(entity_id)
+        if not values:
+            return None
+        by_level = {b: v.value for b, v in values.items() if b is not None}
+        if level is not None and by_level:
+            return interpolate(by_level, level)
+        if None in values:
+            return values[None].value
+        return round(sum(v.value for v in values.values()) / len(values), 1)
+
     def power_at(self, entity_id: str, level: float | None) -> Optional[float]:
         """Learned power of a device at a brightness level (None: not dimmable)."""
         stats = self._stats.get(entity_id)
-        if stats is None:
+        own = None if stats is None else stats.power_at(level, self.min_samples)
+        return own if own is not None else self._group_power(entity_id, level)
+
+    def learned_power(self, entity_id: str) -> Optional[float]:
+        """The device's power, whatever its brightness."""
+        return self.power_at(entity_id, None)
+
+    def source_of(self, entity_id: str) -> str | None:
+        """Where the learned power comes from: measured, solved or estimated."""
+        stats = self._stats.get(entity_id)
+        if stats is not None and stats.estimated_power(self.min_samples) is not None:
+            return SOURCE_MEASURED
+        values = self.solution().get(entity_id)
+        if not values:
             return None
-        return stats.power_at(level, self.min_samples)
+        if all(v.source == SOURCE_SOLVED for v in values.values()):
+            return SOURCE_SOLVED
+        return SOURCE_ESTIMATED
+
+    def confidence_of(self, entity_id: str) -> float:
+        """0.0 – 1.0, for own measurements and solved values alike."""
+        stats = self._stats.get(entity_id)
+        if self.source_of(entity_id) in (SOURCE_SOLVED, SOURCE_ESTIMATED):
+            return min(v.confidence for v in self.solution()[entity_id].values())
+        return 0.0 if stats is None else stats.confidence(self.min_samples)
+
+    def group_measurements(self, entity_id: str) -> int:
+        return self._groups.members(entity_id)
+
+    def synced_with(self, entity_id: str) -> list[str]:
+        """Devices that usually switch in the same moment as this one."""
+        stats = self._stats.get(entity_id)
+        return [] if stats is None else stats.synced_with(SYNC_SHARE, SYNC_MIN_EVENTS)
 
     def explained_power(self) -> float:
         """Sum of the learned power of all tracked devices that are on now."""
@@ -592,9 +701,10 @@ class PowerLearnerCoordinator:
             return
         level = self._levels.get(entity_id) if restart else self._levels.pop(entity_id, None)
         stats = self._get_or_create_stats(entity_id)
-        stats.add_usage(
-            (now - start).total_seconds(), stats.power_at(level, self.min_samples)
-        )
+        power = self.power_at(entity_id, level)
+        if power is not None and self.confidence_of(entity_id) < self.energy_min_confidence:
+            power = None  # not sure enough yet: no energy, only on-time
+        stats.add_usage((now - start).total_seconds(), power)
         if restart:
             self._on_since[entity_id] = now
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
@@ -633,7 +743,8 @@ class PowerLearnerCoordinator:
         return sorted(e for e in entities if self.is_tracked(e))
 
     def merge_history(
-        self, learned: dict[str, DeviceStats], start: datetime
+        self, learned: dict[str, DeviceStats], start: datetime,
+        groups: GroupStore | None = None,
     ) -> None:
         """Add what was learned from history in front of the live data.
 
@@ -651,9 +762,16 @@ class PowerLearnerCoordinator:
             for sensor, votes in hist.phase_votes.items():
                 stats.phase_votes[sensor] = stats.phase_votes.get(sensor, 0) + votes
             stats.dirty_count += hist.dirty_count
+            stats.group_count += hist.group_count
+            stats.switch_count += hist.switch_count
+            for other, n in hist.partners.items():
+                stats.partners[other] = stats.partners.get(other, 0) + n
             if stats.last_clean_ts is None:
                 stats.last_clean_ts = hist.last_clean_ts
             stats.trim()
+        if groups is not None:
+            self._groups.prepend(groups)
+        self._solution = None
         self.history_start = min(self.history_start, start)
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
         self._notify_listeners()
@@ -720,6 +838,11 @@ class PowerLearnerCoordinator:
                     self._stats[stats.entity_id] = stats
                 except Exception as exc:  # noqa: BLE001
                     _LOGGER.warning("Could not restore stats for %s: %s", item, exc)
+        if data:
+            try:
+                self._groups = GroupStore.from_list(data.get("groups"), self.max_samples)
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.warning("Could not restore group measurements: %s", exc)
         _LOGGER.debug("Loaded %d device stats from storage", len(self._stats))
 
     async def async_save(self) -> None:
@@ -730,5 +853,6 @@ class PowerLearnerCoordinator:
     def _data_to_save(self) -> dict:
         return {
             "devices": [s.to_dict() for s in self._stats.values()],
+            "groups": self._groups.to_list(),
             "history_start": self.history_start.isoformat(),
         }

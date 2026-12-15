@@ -25,6 +25,13 @@
 ## Done in 0.5.2
 - Fix: no energy jumps in the Energy Dashboard. History is used to learn power only; Estimated Energy and On Time count from setup onwards. On-time from before a power was learned is no longer credited afterwards (`uncounted_hours` removed)
 
+## Done in 0.6.0
+- Synced lights: devices switched in the same moment (within 2 s, or one automation run/scene by HA context) are measured as a group instead of dirty. Group measurements are solved by least squares together with the members' own measurements; members on different known phases are measured separately right away
+- Members flagged `measured`, `solved` or `estimated` (attribute `source`), `synced_with` and `group_measurements` attributes, ≈ marker in the dashboard
+- Confidence includes the spread around the median (per brightness range) and the age of the last measurement; solved/estimated values are capped
+- Option "Energy only from confidence": energy counts from the moment a device reaches it, no backfill
+- Learning from history uses the same group rules
+
 ## Safety principles (apply to every feature)
 - WattHound observes only. It never switches anything on its own. The only exception is a calibration run started manually by the user
 - Guard in CI: a test asserts that no service is called outside a calibration run
@@ -59,14 +66,10 @@
 - Untracked switches count as disturbance: switch events of excluded devices and devices with their own meter go into the dirty detection too (today they are invisible, so a measurement during them can learn a wrong value)
 - Background noise: learn how much a measuring point moves on its own (fridge compressor, pumps) and reject measurements within that noise; helps small lamps (< 5 W) most
 
-## Then – Synced lights, confidence and calibration
-- Problem: lights switched together by a sync automation (e.g. entrance switch → wardrobe + hallway) always end up as dirty measurements
-- Detect sets: HA `context` first (all state changes of one automation run or scene share it, so the set is known from the first event); fallback for Zigbee bindings etc.: devices that almost always switch together (e.g. > 90 % of events within ~2 s)
-- Learn a set as a group, the group delta counts as a clean measurement
-- Split the group sum by least squares when members occasionally switch alone (app, voice, different off times by motion timeout, different scene brightness). Every overlapping measurement is an equation, which also rescues random overlaps. With one sensor per phase, members on different phases separate right away
-- Each member keeps its own sensors, flagged as measured, solved or estimated share
-- Confidence per device (0–100 %): extend today's confidence (number of clean measurements, spread) by spread around the median and age of the last measurement. Dashboard shows least certain devices first, optionally feed the Energy Dashboard only above a threshold (counting starts at that moment, no backfill, see safety principles)
+## Then – Calibration of synced lights
+- Problem left after 0.6.0: members that never switch apart only have an estimated share
 - Calibration button per group (manual only, see safety principles), suggested at low confidence: select the sync automations in the options, turn them off, switch each member alone ~5 times with settle time, dimmers at 100 %, only count runs without other load changes, always turn the automations back on (also on error/abort)
+- CI guard: a test asserts that no service is called outside a calibration run
 
 ## Then – More device types
 - `fan` (speeds, handled like brightness ranges)

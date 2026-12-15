@@ -123,7 +123,8 @@ def _history_message(result: HistoryResult, days: int) -> str:
     return (
         f"Learned from the history since {result.start:%Y-%m-%d}: "
         f"{result.events} switch events, {result.clean} clean measurements, "
-        f"{result.dirty} dirty. Energy and on-time count from setup onwards."
+        f"{result.group} moments with several devices, {result.dirty} dirty. "
+        "Energy and on-time count from setup onwards."
     )
 
 

@@ -147,11 +147,14 @@ async def test_learns_power(hass: HomeAssistant, freezer) -> None:
 
 
 async def test_overlap_is_dirty(hass: HomeAssistant, freezer) -> None:
+    """Two devices a few seconds apart: neither measurement can be trusted."""
     await _setup(hass)
     hass.states.async_set("light.hall", "off")
     await hass.async_block_till_done()
 
     hass.states.async_set("light.kitchen", "on")
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=3))  # too far apart for one moment
     hass.states.async_set("light.hall", "on")
     await hass.async_block_till_done()
     hass.states.async_set(METER, "300", W)
@@ -469,9 +472,10 @@ async def test_phase_detection_and_parallel_switching(hass: HomeAssistant, freez
 async def test_same_phase_overlap_is_dirty(hass: HomeAssistant, freezer) -> None:
     """Unknown phase, or the same phase: overlapping switches are discarded."""
     await _setup_phases(hass)
-    await _switch_phases(
-        hass, {"light.kitchen": "on", "light.hall": "on"}, (300, 100, 50), freezer
-    )
+    hass.states.async_set("light.kitchen", "on")
+    await hass.async_block_till_done()
+    freezer.tick(timedelta(seconds=3))
+    await _switch_phases(hass, {"light.hall": "on"}, (300, 100, 50), freezer)
     for sensor in ("sensor.kitchen_learned_power", "sensor.hall_learned_power"):
         assert hass.states.get(sensor).attributes["dirty_count"] == 1
         assert hass.states.get(sensor).attributes["phase"] is None

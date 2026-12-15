@@ -4,8 +4,11 @@ WattHound – sensor platform.
 Per tracked light/switch entity:
   - Learned Power:    the learned power draw in W, whether the device is on or
                       off (unknown until enough samples). Attributes carry
-                      confidence, sample count, on/off deltas, dirty count and,
-                      with one power sensor per phase, the phase.
+                      confidence, sample count, on/off deltas, dirty count,
+                      where the value comes from (measured alone, solved from
+                      group measurements, or estimated share), the devices it
+                      usually switches with and, with one power sensor per
+                      phase, the phase.
   - Estimated Power:  the learned power while the device is on, 0 W while off.
   - Estimated Energy: kWh at the learned power while on, for the Energy
                       Dashboard. On-time from before the first learned value
@@ -46,6 +49,7 @@ from .const import (
     ATTR_ACCURACY,
     ATTR_CONFIDENCE,
     ATTR_DIRTY_COUNT,
+    ATTR_GROUP_COUNT,
     ATTR_LAST_CLEAN,
     ATTR_OFF_DELTA_AVG,
     ATTR_ON_DELTA_AVG,
@@ -55,6 +59,8 @@ from .const import (
     ATTR_REFERENCE_POWER,
     ATTR_REFERENCE_SENSOR,
     ATTR_SAMPLE_COUNT,
+    ATTR_SOURCE,
+    ATTR_SYNCED_WITH,
     DOMAIN,
     TIMING_HINT_HIGH,
     TIMING_HINT_LOW,
@@ -215,10 +221,7 @@ class _WattHoundSensor(SensorEntity):
             dev_reg.async_update_device(device.id, area_id=area_id)
 
     def _learned_power(self) -> Optional[float]:
-        stats = self._coordinator.get_stats(self._tracked_entity_id)
-        if stats is None:
-            return None
-        return stats.estimated_power(self._coordinator.min_samples)
+        return self._coordinator.learned_power(self._tracked_entity_id)
 
 
 class PowerLearnerSensor(_WattHoundSensor):
@@ -252,14 +255,18 @@ class PowerLearnerSensor(_WattHoundSensor):
 
         on_avg = stats.trimmed_mean(stats.on_deltas)
         off_avg = stats.trimmed_mean(stats.off_deltas)
+        entity_id = self._tracked_entity_id
         return {
-            ATTR_CONFIDENCE: stats.confidence(self._coordinator.min_samples),
+            ATTR_CONFIDENCE: self._coordinator.confidence_of(entity_id),
             ATTR_SAMPLE_COUNT: stats.sample_count,
             ATTR_ON_DELTA_AVG: round(on_avg, 1) if on_avg is not None else None,
             ATTR_OFF_DELTA_AVG: round(off_avg, 1) if off_avg is not None else None,
             ATTR_DIRTY_COUNT: stats.dirty_count,
             ATTR_LAST_CLEAN: stats.last_clean_ts,
             "tracked_entity": self._tracked_entity_id,
+            ATTR_SOURCE: self._coordinator.source_of(entity_id),
+            ATTR_SYNCED_WITH: self._coordinator.synced_with(entity_id),
+            ATTR_GROUP_COUNT: self._coordinator.group_measurements(entity_id),
             **self._phase_attributes(),
             **self._brightness_attributes(stats),
             **self._reference_attributes(stats),

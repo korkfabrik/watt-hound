@@ -23,6 +23,7 @@ from homeassistant.helpers import selector
 
 from .const import (
     CONF_CLEAN_WINDOW,
+    CONF_ENERGY_MIN_CONFIDENCE,
     CONF_EXCLUDED_ENTITIES,
     CONF_HISTORY_DAYS,
     CONF_MAX_SAMPLES,
@@ -102,7 +103,10 @@ def _tracking_schema(cur: dict[str, Any]) -> dict:
 def _normalise(user_input: dict[str, Any]) -> dict[str, Any]:
     """NumberSelector returns floats – store integers where integers are meant."""
     out = dict(user_input)
-    for key in (CONF_MIN_SAMPLES, CONF_MAX_SAMPLES, CONF_CLEAN_WINDOW, CONF_HISTORY_DAYS):
+    for key in (
+        CONF_MIN_SAMPLES, CONF_MAX_SAMPLES, CONF_CLEAN_WINDOW, CONF_HISTORY_DAYS,
+        CONF_ENERGY_MIN_CONFIDENCE,
+    ):
         if key in out:
             out[key] = int(out[key])
     if CONF_MEASURE_DELAY in out:
@@ -262,6 +266,15 @@ class PowerLearnerOptionsFlow(OptionsFlow):
                     selector.NumberSelectorConfig(
                         min=1, max=365, step=1, unit_of_measurement="d",
                         mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Required(
+                    CONF_ENERGY_MIN_CONFIDENCE,
+                    default=current.get(CONF_ENERGY_MIN_CONFIDENCE, 0),
+                ): selector.NumberSelector(
+                    selector.NumberSelectorConfig(
+                        min=0, max=100, step=5, unit_of_measurement="%",
+                        mode=selector.NumberSelectorMode.SLIDER,
                     )
                 ),
             }

@@ -5,8 +5,8 @@ Strategy:
   - Maintain a rolling window of clean ON-delta and OFF-delta measurements.
   - Reject outliers using a ±2 sigma filter once enough samples exist.
   - Report the trimmed mean as the estimated power.
-  - Confidence rises from 0 → 1 as the sample count approaches min_samples
-    and variance falls below a threshold.
+  - Confidence rises from 0 → 1 with the number of measurements and falls
+    with their spread around the median and with the age of the last one.
   - Dimmable lights also keep their measurements per brightness range, so
     the power at the current brightness can be reported.
   - Several clean measurements in a row that agree with each other but not
@@ -22,7 +22,12 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Optional
 
+from homeassistant.util import dt as dt_util
+
 from .const import (
+    AGE_FULL_DAYS,
+    AGE_MIN_FACTOR,
+    AGE_ZERO_DAYS,
     BRIGHTNESS_BUCKETS,
     CHANGE_CONFIRM,
     CHANGE_MIN_W,
@@ -45,6 +50,52 @@ def bucket_label(bucket: int) -> str:
     return f"{bucket * step}-{(bucket + 1) * step}%"
 
 
+def interpolate(known: dict[int, float], level: float) -> Optional[float]:
+    """Power at a brightness level from the power of some brightness ranges.
+
+    A range without a value is interpolated from the two nearest known ranges,
+    or scaled in proportion to brightness if only one range is known.
+    """
+    if not known:
+        return None
+    bucket = bucket_of(level)
+    if bucket in known:
+        return round(known[bucket], 1)
+    x = _bucket_centre(bucket)
+    nearest = sorted(known, key=lambda b: abs(_bucket_centre(b) - x))[:2]
+    if len(nearest) == 1:
+        only = nearest[0]
+        return round(known[only] * x / _bucket_centre(only), 1)
+    b1, b2 = sorted(nearest)
+    x1, x2 = _bucket_centre(b1), _bucket_centre(b2)
+    y1, y2 = known[b1], known[b2]
+    value = y1 + (y2 - y1) * (x - x1) / (x2 - x1)
+    return round(max(value, 0.0), 1)
+
+
+def spread_confidence(values: list[float]) -> float:
+    """0 → 1: how close the values lie around their median (robust to outliers)."""
+    if len(values) < 2:
+        return 0.0
+    med = statistics.median(values)
+    if med <= 0:
+        return 0.0
+    mad = statistics.median([abs(v - med) for v in values])
+    return max(0.0, 1.0 - min(1.4826 * mad / med, 1.0))
+
+
+def age_factor(last: Optional[str], now: Optional[datetime] = None) -> float:
+    """1.0 for recent measurements, falling to AGE_MIN_FACTOR for old ones."""
+    ts = dt_util.parse_datetime(last) if last else None
+    if ts is None:
+        return 1.0
+    days = ((now or dt_util.utcnow()) - ts).total_seconds() / 86400
+    if days <= AGE_FULL_DAYS:
+        return 1.0
+    share = min((days - AGE_FULL_DAYS) / (AGE_ZERO_DAYS - AGE_FULL_DAYS), 1.0)
+    return 1.0 - share * (1.0 - AGE_MIN_FACTOR)
+
+
 @dataclass
 class DeviceStats:
     entity_id: str
@@ -64,6 +115,11 @@ class DeviceStats:
     pending_changes: list[list] = field(default_factory=list)
     # Own power sensor of the device: [learned delta, reference delta]
     reference_pairs: list[list[float]] = field(default_factory=list)
+    # Synced lights: switch events seen, and how often each other device
+    # switched in the same moment
+    switch_count: int = 0
+    partners: dict[str, int] = field(default_factory=dict)
+    group_count: int = 0  # measurements together with other devices
 
     # ------------------------------------------------------------------
     # Core update
@@ -98,14 +154,34 @@ class DeviceStats:
         del self.reference_pairs[:-n]
 
     def reset(self) -> None:
-        """Forget the learned power; on-time, energy and phase are kept."""
+        """Forget the learned power; on-time, energy, phase and partners are kept."""
         self.on_deltas.clear()
         self.off_deltas.clear()
         self.level_deltas.clear()
         self.pending_changes.clear()
         self.reference_pairs.clear()
         self.dirty_count = 0
+        self.group_count = 0
         self.last_clean_ts = None
+
+    # ------------------------------------------------------------------
+    # Synced devices
+    # ------------------------------------------------------------------
+
+    def add_switch(self, partners: list[str]) -> None:
+        """One switch event, together with these other devices."""
+        self.switch_count += 1
+        for other in partners:
+            self.partners[other] = self.partners.get(other, 0) + 1
+
+    def synced_with(self, min_share: float, min_events: int) -> list[str]:
+        """Devices that switch together with this one most of the time."""
+        if self.switch_count < min_events:
+            return []
+        return sorted(
+            other for other, n in self.partners.items()
+            if n >= min_events and n / self.switch_count >= min_share
+        )
 
     # ------------------------------------------------------------------
     # Change detection
@@ -260,17 +336,6 @@ class DeviceStats:
         filtered = [v for v in values if abs(v - med) <= 3 * mad]
         return statistics.mean(filtered) if filtered else med
 
-    def _variance_confidence(self, values: list[float]) -> float:
-        """0 → 1 confidence based on coefficient of variation."""
-        if len(values) < 2:
-            return 0.0
-        mean = statistics.mean(values)
-        if mean == 0:
-            return 0.0
-        cv = statistics.stdev(values) / mean   # coefficient of variation
-        # cv=0 → perfect, cv≥1 → very noisy
-        return max(0.0, 1.0 - min(cv, 1.0))
-
     def estimated_power(self, min_samples: int = 3) -> Optional[float]:
         """Best estimate of device power in Watts, or None if not ready."""
         on_est = self.trimmed_mean(self.on_deltas)
@@ -304,29 +369,13 @@ class DeviceStats:
     def power_at(self, level: Optional[float], min_samples: int = 3) -> Optional[float]:
         """Power at a brightness level (0.0 – 1.0); estimated_power() without one.
 
-        Uses the measurements of the level's brightness range. A range without
-        measurements is interpolated from the two nearest measured ranges, or
-        scaled in proportion to brightness if only one range is known.
+        Uses the measurements of the level's brightness range, see interpolate().
         """
         base = self.estimated_power(min_samples)
         if level is None or base is None:
             return base
         known = self._level_estimates()
-        if not known:
-            return base
-        bucket = bucket_of(level)
-        if bucket in known:
-            return round(known[bucket], 1)
-        x = _bucket_centre(bucket)
-        nearest = sorted(known, key=lambda b: abs(_bucket_centre(b) - x))[:2]
-        if len(nearest) == 1:
-            only = nearest[0]
-            return round(known[only] * x / _bucket_centre(only), 1)
-        b1, b2 = sorted(nearest)
-        x1, x2 = _bucket_centre(b1), _bucket_centre(b2)
-        y1, y2 = known[b1], known[b2]
-        value = y1 + (y2 - y1) * (x - x1) / (x2 - x1)
-        return round(max(value, 0.0), 1)
+        return base if not known else interpolate(known, level)
 
     def power_by_brightness(self, min_samples: int = 3) -> dict[str, Optional[float]]:
         """Power per brightness range for the sensor attributes; {} if not dimmable."""
@@ -337,18 +386,24 @@ class DeviceStats:
             for b in range(BRIGHTNESS_BUCKETS)
         }
 
-    def confidence(self, min_samples: int = 3) -> float:
-        """0.0 – 1.0 confidence score."""
+    def confidence(self, min_samples: int = 3, now: Optional[datetime] = None) -> float:
+        """0.0 – 1.0: number of measurements, their spread and their age.
+
+        Dimmable lights are judged per brightness range: different levels
+        are supposed to differ.
+        """
         n = self.sample_count
         if n == 0:
             return 0.0
-        # Part 1: sample count ramp (0 → 1 over min_samples … min_samples*3)
         count_conf = min(n / (min_samples * 3), 1.0)
-        # Part 2: variance stability
-        all_values = self.on_deltas + self.off_deltas
-        var_conf = self._variance_confidence(all_values) if len(all_values) >= 2 else 0.0
-        # Combined
-        return round(0.4 * count_conf + 0.6 * var_conf, 3)
+        groups = [v for v in self.level_deltas.values() if len(v) >= 2]
+        if groups:
+            weight = sum(len(v) for v in groups)
+            spread = sum(spread_confidence(v) * len(v) for v in groups) / weight
+        else:
+            spread = spread_confidence(self.on_deltas + self.off_deltas)
+        value = (0.4 * count_conf + 0.6 * spread) * age_factor(self.last_clean_ts, now)
+        return round(value, 3)
 
     # ------------------------------------------------------------------
     # Serialisation (for HA Storage)
@@ -368,6 +423,9 @@ class DeviceStats:
             "level_deltas": self.level_deltas,
             "pending_changes": self.pending_changes,
             "reference_pairs": self.reference_pairs,
+            "switch_count": self.switch_count,
+            "partners": self.partners,
+            "group_count": self.group_count,
         }
 
     @classmethod
@@ -389,4 +447,7 @@ class DeviceStats:
         obj.reference_pairs = [
             [float(m), float(r)] for m, r in data.get("reference_pairs") or []
         ]
+        obj.switch_count = int(data.get("switch_count", 0))
+        obj.partners = {str(k): int(v) for k, v in (data.get("partners") or {}).items()}
+        obj.group_count = int(data.get("group_count", 0))
         return obj

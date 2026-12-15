@@ -58,12 +58,14 @@
           "track_switches": "Track switch entities",
           "excluded_entities": "Excluded entities",
           "history_days": "History lookback (days)",
-          "validate_metered": "Check accuracy with devices that measure themselves"
+          "validate_metered": "Check accuracy with devices that measure themselves",
+          "energy_min_confidence": "Energy only from confidence"
         },
         "description": "Changes take effect immediately; learned values are kept. You can switch between one total sensor and one sensor per phase.",
         "data_description": {
           "history_days": "How far back the \"Learn from history\" button on the WattHound device reads. Only the time before WattHound was set up is read, so nothing is counted twice.",
-          "validate_metered": "Also learns lights and switches whose device has its own power sensor (Shelly Plug, 1PM, ...) and compares the result with that sensor. Shows how accurate WattHound is in your home (sensor *Accuracy*)."
+          "validate_metered": "Also learns lights and switches whose device has its own power sensor (Shelly Plug, 1PM, ...) and compares the result with that sensor. Shows how accurate WattHound is in your home (sensor *Accuracy*).",
+          "energy_min_confidence": "Estimated energy counts only once a device's confidence reaches this value (0 = always). Counting starts at that moment; nothing is added afterwards for the time before, so the Energy Dashboard gets no jump."
         }
       }
     },
