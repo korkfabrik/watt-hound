@@ -67,9 +67,25 @@
 - Untracked switches count as disturbance: switch events of excluded devices and devices with their own meter go into the dirty detection too (today they are invisible, so a measurement during them can learn a wrong value)
 - Background noise: learn how much a measuring point moves on its own (fridge compressor, pumps) and reject measurements within that noise; helps small lamps (< 5 W) most
 
-## Then – Calibration of synced lights
-- Problem left after 0.6.0: members that never switch apart only have an estimated share
-- Calibration button per group (manual only, see safety principles), suggested at low confidence: select the sync automations in the options, turn them off, switch each member alone ~5 times with settle time, dimmers at 100 %, only count runs without other load changes, always turn the automations back on (also on error/abort)
+## Then – Base load watchdog
+- Goal: catch devices without a switch in HA that were left running at night (heater, basement light) and show slow drift of the base load over months
+- Signal: Unexplained Power, so learned lights that are on are already subtracted. Per measuring point if available, so the message says where ("L2 about 120 W above base load since 01:30")
+- Needs consumption, not grid import: with a battery the inverter regulates night loads away, grid import stays near 0. README: how to build consumption per phase (grid import per phase + inverter output per phase, or the inverter's own load sensors) and that slow sensors (e.g. 30–60 s polling) are fine for the watchdog but not for learning lights
+- Learn: every night 2–5 am the low value (10 % quantile) of Unexplained Power; base load = median of the last 2–4 weeks. Bootstrap from recorder history (read only). Sensor `sensor.watthound_base_load`, per point as attributes
+- Watch only at night (default 23–5 am, adjustable). Compare the low value of the last hour (10 % quantile) with the base load: fridge/freezer compressor cycles and defrosting fall back to base load in their pauses and do not trigger, a load running through does
+- Threshold e.g. +100 W for 1 h (both adjustable) → `binary_sensor` (problem), `watt_hound_base_load_high` event
+- Notifications, no alarm at night:
+  - Morning summary: was the night normal, or how much above base load, on which point, from when to when
+  - 22:00 info: is consumption unusually high right now compared to a typical evening (e.g. median of the last weeks at that time), so things can be switched off before bed
+- Meter unavailable or implausible: pause, no false message (see safety principles)
+
+## Then – Calibration (synced lights and dimmable lights)
+- Problem left after 0.6.0: members that never switch apart only have an estimated share; dimmable lights only have values for the brightness ranges they happened to be used in
+- Calibration button per group or light (manual only, see safety principles), suggested at low confidence: select the sync automations in the options, turn them off, switch each member alone with settle time, only count runs without other load changes, always turn the automations back on (also on error/abort)
+- Always start at 100 % and let the lamp warm up first (LED drivers drift while warming), then measure
+- Dimmable lights, option "100 % only" or "all ranges": steps at about 100, 65, 40 and 15 % (not 1 %, drivers behave erratically at the bottom), `transition: 0`. Measure a dimming chain downwards (each step is a measurement, fewer switch cycles for drivers and relays) plus a few direct on/off runs at 100 % and 15 % as a check. Results go into the brightness ranges
+- Confirmation before start shows steps, cycles and expected duration (about 5 min per lamp for all ranges); colour temperature is not calibrated
+- Restore full state afterwards: on/off, brightness, colour
 - CI guard: a test asserts that no service is called outside a calibration run
 
 ## Then – More device types
@@ -99,7 +115,6 @@
 - Revisit once the core concept is done: decide what is really worth taking over (e.g. estimates as starting value before real measurements exist, ratio to split synced lights)
 
 ## Backlog / Ideas
-- Base load watchdog: learn the typical base load from Unexplained Power (e.g. lowest value 2–5 am over a few weeks, per measuring point if available). If it stays clearly above (e.g. +100 W for 1 h, both adjustable) fire a `watt_hound_base_load_high` event and a notification. Catches devices without a switch in HA left running (heater, basement light). Base load sensor also shows slow drift over months
 - Power factor fingerprint (optional, only if the meter provides reactive power / cos φ per phase): learn the reactive-power change per device next to the active power, use it to tell apart devices with similar wattage (e.g. LED driver vs. small motor) and rescue some overlapping (dirty) switch events
 - MQTT publishing of learned values for external use
 - Per-device switch delay (only useful with fast meters and slow devices, e.g. Zigbee/cloud): learn the offset between state change and power step per device, shift and narrow the measuring window accordingly
