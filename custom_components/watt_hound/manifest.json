@@ -2,6 +2,7 @@
   "domain": "watt_hound",
   "name": "WattHound",
   "after_dependencies": [
+    "energy",
     "recorder"
   ],
   "codeowners": [
@@ -14,5 +15,5 @@
   "iot_class": "calculated",
   "issue_tracker": "https://github.com/korkfabrik/watt-hound/issues",
   "requirements": [],
-  "version": "0.6.0"
+  "version": "0.7.0"
 }

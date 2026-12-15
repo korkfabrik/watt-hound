@@ -32,6 +32,13 @@
 - Option "Energy only from confidence": energy counts from the moment a device reaches it, no backfill
 - Learning from history uses the same group rules
 
+## Done in 0.7.0
+- Measuring points: every clean measurement records which points (phases, sub-meters) saw the change; each device is read from the deepest point(s) it shows up on
+- Multi-phase loads: power is the sum over all phases they show up on (`phase`: L1+L2+L3), dirty detection against all of them
+- Sub-meters in the options, with the meter each hangs off; automatic from the Energy Dashboard's upstream devices, else all phases. Devices on unrelated points neither disturb each other nor get mixed in a group measurement; a sub-meter that is down only pauses its devices
+- Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
+- Learning from history uses the same rules
+
 ## Safety principles (apply to every feature)
 - WattHound observes only. It never switches anything on its own. The only exception is a calibration run started manually by the user
 - Guard in CI: a test asserts that no service is called outside a calibration run
@@ -48,13 +55,7 @@
 - No network or cloud access, no telemetry, everything stays local (`iot_class: calculated`, no requirements)
 - README note: estimated values, not for billing and not a protective function
 
-## Next – Measuring points (multi-phase, sub-meters, diagnostic entity)
-- Diagnostic entity per device showing the deepest measuring point that saw the change (e.g. "UV OG" instead of "HV Keller L1" when the sub-meter also sees it), vote share per point as attributes. Today only `phase`/`phase_sensor` attributes on the power sensor
-- Multi-phase loads: currently only the strongest phase is read, so a 3×1 kW device is learned as 1 kW and its phase never settles. Learn the set of affected phases (delta above threshold on each), power = sum over them, dirty detection against all of them
-- Generalise "phase" to "measuring point" with a hierarchy (mains L1/L2/L3 → sub-meters). Device learns the deepest point it shows up on: less noise, fewer dirty overlaps between devices on different sub-meters
-- Hierarchy source: Energy Dashboard "upstream device" relations where possible, fallback manual parent assignment in the options flow
-
-## Then – Timing suggestions from history
+## Next – Timing suggestions from history
 - During "Learn from history", measure for each clean switch event how long the meter takes to reach and hold the new value
 - Suggest `measure_delay` (e.g. 90th percentile + margin) and `clean_window` from that, as notification and pre-filled values in the options. Never applied silently
 - Also detect the meter's update interval and say so when it is too coarse for a meaningful suggestion

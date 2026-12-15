@@ -6,10 +6,11 @@ Listens for state_changed events on light/switch entities, waits
 measurement clean or dirty based on the `clean_window`, and updates the
 per-device DeviceStats.
 
-With several power sensors (one per phase, e.g. a Shelly 3EM) the change is
-read per phase. Each device learns which phase it is on; two devices on
-different phases may then switch at the same time without spoiling each
-other's measurement.
+With several power sensors (one per phase, e.g. a Shelly 3EM) and optional
+sub-meters, the change is read per measuring point. Each device learns the
+deepest point(s) it shows up on: its phase, all phases of a multi-phase load,
+or the sub-meter of its circuit. Devices on unrelated points may switch at the
+same time without spoiling each other's measurement.
 
 It also keeps on-time and energy per device for the usage sensors.
 
@@ -44,6 +45,8 @@ from .const import (
     CONF_MAX_SAMPLES,
     CONF_MEASURE_DELAY,
     CONF_MIN_SAMPLES,
+    CONF_PARENTS,
+    CONF_SUB_METERS,
     CONF_TRACK_LIGHTS,
     CONF_TRACK_SWITCHES,
     CONF_VALIDATE_METERED,
@@ -56,8 +59,8 @@ from .const import (
     EVENT_POWER_CHANGED,
     MAX_VALID_DELTA,
     MIN_VALID_DELTA,
-    PHASE_MIN_SHARE,
-    PHASE_MIN_VOTES,
+    POINT_MIN_SHARE,
+    POINT_MIN_VOTES,
     SAVE_DELAY,
     SOURCE_ESTIMATED,
     SOURCE_MEASURED,
@@ -71,7 +74,15 @@ from .const import (
     power_sensors,
 )
 from .groups import GroupStore, Solved, solve
-from .measure import Equation, Location, SwitchEvent, Topology, joins, measure_cluster
+from .measure import (
+    ClusterResult,
+    Equation,
+    Location,
+    SwitchEvent,
+    Topology,
+    joins,
+    measure_cluster,
+)
 from .statistics import DeviceStats, bucket_of, interpolate
 
 _LOGGER = logging.getLogger(__name__)
@@ -96,12 +107,38 @@ def is_group_state(state: State) -> bool:
 ALL = "*"  # key for usage listeners that want every device
 
 
+async def async_energy_parents(hass: HomeAssistant, points: list[str]) -> dict[str, list[str]]:
+    """Sub-meter → upstream meter, from the Energy Dashboard's individual devices.
+
+    A device there may have a power sensor (stat_rate) and an upstream device
+    (included_in_stat) whose power sensor is another measuring point.
+    """
+    if "energy" not in hass.config.components:
+        return {}
+    try:
+        from homeassistant.components.energy.data import async_get_manager
+
+        prefs = (await async_get_manager(hass)).data or {}
+    except Exception as exc:  # noqa: BLE001
+        _LOGGER.debug("Energy Dashboard not readable: %s", exc)
+        return {}
+    devices = prefs.get("device_consumption") or []
+    by_stat = {d.get("stat_consumption"): d for d in devices}
+    parents: dict[str, list[str]] = {}
+    for device in devices:
+        rate = device.get("stat_rate")
+        upstream = by_stat.get(device.get("included_in_stat"))
+        if rate in points and upstream is not None and upstream.get("stat_rate") in points:
+            parents[rate] = [upstream["stat_rate"]]
+    return parents
+
+
 @dataclass(eq=False)
 class _Moment:
     """Switch events of one moment, waiting for the meter to settle."""
 
     events: list[SwitchEvent]
-    before: list[float]  # power per sensor at the first event
+    before: dict[str, float]  # power per measuring point at the first event
     refs: dict[str, float | None] = field(default_factory=dict)  # own sensor before
     cancel: CALLBACK_TYPE | None = None
 
@@ -163,6 +200,8 @@ class PowerLearnerCoordinator:
         self._usage_callbacks: dict[str, set[Callable[[], None]]] = {}
         self._new_entity_callbacks: list[Callable[[str], None]] = []
         self._ent_reg = er.async_get(hass)
+        self._energy_parents: dict[str, list[str]] = {}
+        self.topology = self._build_topology()
 
     # ------------------------------------------------------------------
     # Properties from config
@@ -194,8 +233,18 @@ class PowerLearnerCoordinator:
         return float(self._config.get(CONF_ENERGY_MIN_CONFIDENCE, 0)) / 100
 
     @property
-    def topology(self) -> Topology:
-        return Topology(self.power_sensors)
+    def sub_meters(self) -> list[str]:
+        return [s for s in self._config.get(CONF_SUB_METERS) or [] if s not in self.power_sensors]
+
+    def _build_topology(self) -> Topology:
+        """Measuring points; parents set in the options, else from the Energy Dashboard."""
+        manual = {k: list(v) for k, v in (self._config.get(CONF_PARENTS) or {}).items() if v}
+        return Topology(self.power_sensors, self.sub_meters, {**self._energy_parents, **manual})
+
+    @property
+    def points(self) -> list[str]:
+        """All measuring points: mains sensors first, then sub-meters."""
+        return self.topology.points
 
     @property
     def validate_metered(self) -> bool:
@@ -275,6 +324,9 @@ class PowerLearnerCoordinator:
     async def async_setup(self) -> None:
         """Load stored data and start listening."""
         await self._async_load()
+        if self.sub_meters:
+            self._energy_parents = await async_energy_parents(self.hass, self.points)
+            self.topology = self._build_topology()
 
         if not self.tracked_domains:
             _LOGGER.warning(
@@ -393,7 +445,7 @@ class PowerLearnerCoordinator:
             if moment.cancel is not None:
                 moment.cancel()
         else:
-            power_before = self._read_power()
+            power_before = self._read_points()
             if power_before is None:
                 _LOGGER.debug("Power sensor unavailable, skipping %s", entity_id)
                 return
@@ -419,11 +471,10 @@ class PowerLearnerCoordinator:
             return
         self._moments.remove(moment)
 
-        after = self._read_power()
-        sensors = self.power_sensors
+        after = self._read_points()
         raw = (
-            None if after is None or len(after) != len(moment.before)
-            else {s: a - b for s, a, b in zip(sensors, after, moment.before)}
+            None if after is None
+            else {p: after[p] - v for p, v in moment.before.items() if p in after}
         )
         for event in moment.events:
             if event.kind == "on":  # the brightness it settled at
@@ -446,7 +497,7 @@ class PowerLearnerCoordinator:
             def _measure(event: SwitchEvent, stats: DeviceStats, delta: float) -> None:
                 self._measure_single(
                     event, stats, delta, moment.refs.get(event.entity_id),
-                    result.strongest if len(moment.events) == 1 else None,
+                    result if len(moment.events) == 1 else None,
                 )
 
             for eq in result.equations:
@@ -461,7 +512,7 @@ class PowerLearnerCoordinator:
     @callback
     def _measure_single(
         self, event: SwitchEvent, stats: DeviceStats, delta: float,
-        ref_before: float | None, vote: str | None,
+        ref_before: float | None, votes: ClusterResult | None,
     ) -> None:
         """A clean measurement of one device."""
         entity_id = event.entity_id
@@ -475,8 +526,8 @@ class PowerLearnerCoordinator:
         if change is not None:
             self._report_change(entity_id, *change)
         self._add_reference(entity_id, stats, event.kind, delta, ref_before)
-        if vote is not None and len(self.power_sensors) > 1:
-            stats.add_phase_vote(vote)
+        if votes is not None and votes.seen and len(self.points) > 1:
+            stats.add_point_votes(votes.seen, votes.available)
         _LOGGER.debug(
             "%s: clean %s  delta=%.1fW  samples=%d  confidence=%.2f",
             entity_id, event.kind, delta, stats.sample_count, stats.confidence(self.min_samples),
@@ -552,20 +603,36 @@ class PowerLearnerCoordinator:
         cutoff = now - timedelta(seconds=keep)
         self._recent_events = [e for e in self._recent_events if e.ts > cutoff]
 
-    def phase_of(self, entity_id: str) -> str | None:
-        """Power sensor (phase) the device is on, None if unknown or single sensor."""
-        stats = self._stats.get(entity_id)
-        if stats is None:
-            return None
-        return stats.phase(self.power_sensors, PHASE_MIN_VOTES, PHASE_MIN_SHARE)
-
     def location_of(self, entity_id: str) -> Location | None:
         """Measuring point(s) a device's power is read from, None if unknown."""
-        sensors = self.power_sensors
-        if len(sensors) == 1:
-            return frozenset(sensors)
-        phase = self.phase_of(entity_id)
-        return None if phase is None else frozenset([phase])
+        stats = self._stats.get(entity_id)
+        if stats is None:
+            return frozenset(self.points) if len(self.points) == 1 else None
+        return stats.location(self.topology, POINT_MIN_VOTES, POINT_MIN_SHARE)
+
+    def phases_of(self, entity_id: str) -> list[str] | None:
+        """Mains sensors (phases) a device is on, None if unknown."""
+        loc = self.location_of(entity_id)
+        if loc is None:
+            return None
+        topo = self.topology
+        phases: set[str] = set()
+        for point in loc:
+            if point in topo.mains:
+                phases.add(point)
+            elif topo.single_chain(point):
+                phases.update(p for p in topo.ancestors(point) if p in topo.mains)
+            else:
+                return None  # a sub-meter on several phases: phase unknown
+        return [p for p in topo.mains if p in phases] or None
+
+    def point_name(self, point: str) -> str:
+        """L1, L2, … for phases, else the sensor's name."""
+        mains = self.power_sensors
+        if point in mains and len(mains) > 1:
+            return f"L{mains.index(point) + 1}"
+        state = self.hass.states.get(point)
+        return state.name if state is not None and state.name else point
 
     # ------------------------------------------------------------------
     # Power sensor reading
@@ -584,11 +651,22 @@ class PowerLearnerCoordinator:
         return value
 
     def _read_power(self) -> Optional[list[float]]:
-        """Power per sensor in W; None if any of them has no value."""
+        """Power per mains sensor in W; None if any of them has no value."""
         values = [self._read_sensor(s) for s in self.power_sensors]
         if not values or any(v is None for v in values):
             return None
         return values  # type: ignore[return-value]
+
+    def _read_points(self) -> Optional[dict[str, float]]:
+        """Power per measuring point; None without the mains, sub-meters may miss."""
+        mains = self._read_power()
+        if mains is None:
+            return None
+        values = dict(zip(self.power_sensors, mains))
+        for sub in self.sub_meters:
+            if (value := self._read_sensor(sub)) is not None:
+                values[sub] = value
+        return values
 
     def house_power(self) -> Optional[float]:
         """Total power of all power sensors in W."""
@@ -759,8 +837,7 @@ class PowerLearnerCoordinator:
             stats.off_deltas[:0] = hist.off_deltas
             for bucket, values in hist.level_deltas.items():
                 stats.level_deltas.setdefault(bucket, [])[:0] = values
-            for sensor, votes in hist.phase_votes.items():
-                stats.phase_votes[sensor] = stats.phase_votes.get(sensor, 0) + votes
+            stats.merge_points(hist)
             stats.dirty_count += hist.dirty_count
             stats.group_count += hist.group_count
             stats.switch_count += hist.switch_count

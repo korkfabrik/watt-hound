@@ -13,6 +13,8 @@ CONF_EXCLUDED_ENTITIES = "excluded_entities"
 CONF_HISTORY_DAYS = "history_days"
 CONF_VALIDATE_METERED = "validate_metered"
 CONF_ENERGY_MIN_CONFIDENCE = "energy_min_confidence"
+CONF_SUB_METERS = "sub_meters"
+CONF_PARENTS = "sub_meter_parents"
 
 # Defaults – tuned for a Shelly 3EM reporting every ~2s
 DEFAULT_MEASURE_DELAY = 4       # seconds to wait before sampling after a switch event
@@ -47,13 +49,17 @@ ATTR_ACCURACY = "accuracy"
 ATTR_SOURCE = "source"
 ATTR_SYNCED_WITH = "synced_with"
 ATTR_GROUP_COUNT = "group_measurements"
+ATTR_MEASURING_POINT = "measuring_point"
 
 # Usage accounting (energy / on-time): interval for running devices
 USAGE_INTERVAL = 60  # seconds
 
-# Phase detection: votes needed, and share of votes the leading phase needs
-PHASE_MIN_VOTES = 2
-PHASE_MIN_SHARE = 0.6
+# Measuring points (phases, sub-meters): a point "sees" a device's change if
+# it shows at least SEE_SHARE of the house change. A device is located at the
+# points that saw at least POINT_MIN_SHARE of its POINT_MIN_VOTES+ measurements.
+SEE_SHARE = 0.25
+POINT_MIN_VOTES = 2
+POINT_MIN_SHARE = 0.6
 
 # Dimmable lights: power is learned separately in this many brightness ranges
 BRIGHTNESS_BUCKETS = 4

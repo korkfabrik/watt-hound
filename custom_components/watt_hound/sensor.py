@@ -14,6 +14,9 @@ Per tracked light/switch entity:
                       Dashboard. On-time from before the first learned value
                       is counted once that value is known.
   - On Time:          total hours the device was on.
+  - Measuring Point:  (diagnostic, only with several phases or sub-meters) the
+                      deepest measuring point(s) the device shows up on, with
+                      the share of measurements each point saw.
 
 Per config entry (device "WattHound"):
   - Unexplained Power: house power minus the learned power of all devices that
@@ -31,6 +34,7 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import (
+    EntityCategory,
     PERCENTAGE,
     STATE_OFF,
     STATE_ON,
@@ -51,6 +55,7 @@ from .const import (
     ATTR_DIRTY_COUNT,
     ATTR_GROUP_COUNT,
     ATTR_LAST_CLEAN,
+    ATTR_MEASURING_POINT,
     ATTR_OFF_DELTA_AVG,
     ATTR_ON_DELTA_AVG,
     ATTR_PHASE,
@@ -72,8 +77,11 @@ _LOGGER = logging.getLogger(__name__)
 ESTIMATED_SUFFIX = "_estimated_power"
 ENERGY_SUFFIX = "_estimated_energy"
 ON_TIME_SUFFIX = "_on_time"
+MEASURING_POINT_SUFFIX = "_measuring_point"
 RESET_SUFFIX = "_reset"  # button.py
-DEVICE_SUFFIXES = (ESTIMATED_SUFFIX, ENERGY_SUFFIX, ON_TIME_SUFFIX, RESET_SUFFIX)
+DEVICE_SUFFIXES = (
+    ESTIMATED_SUFFIX, ENERGY_SUFFIX, ON_TIME_SUFFIX, MEASURING_POINT_SUFFIX, RESET_SUFFIX
+)
 
 
 async def async_setup_entry(
@@ -96,6 +104,8 @@ async def async_setup_entry(
             entities.append(EstimatedPowerSensor(coordinator, e))
             entities.append(EstimatedEnergySensor(coordinator, e))
             entities.append(OnTimeSensor(coordinator, e))
+            if len(coordinator.points) > 1:
+                entities.append(MeasuringPointSensor(coordinator, e))
         async_add_entities(entities)
         _LOGGER.debug("WattHound: added sensors for %d entities", len(new))
 
@@ -146,6 +156,9 @@ def _async_remove_untracked(
                 tracked = tracked.removesuffix(suffix)
                 break
         state = hass.states.get(tracked)
+        if reg_entry.unique_id.endswith(MEASURING_POINT_SUFFIX) and len(coordinator.points) < 2:
+            ent_reg.async_remove(reg_entry.entity_id)  # one meter only: nothing to locate
+            continue
         if coordinator.is_tracked_by_registry(tracked) and (
             state is None or not is_group_state(state)
         ):
@@ -290,14 +303,25 @@ class PowerLearnerSensor(_WattHoundSensor):
         return {ATTR_POWER_BY_BRIGHTNESS: by_level} if by_level else {}
 
     def _phase_attributes(self) -> dict[str, Any]:
-        """Phase (L1, L2, ...) with one power sensor per phase, else nothing."""
-        sensors = self._coordinator.power_sensors
-        if len(sensors) < 2:
-            return {}
-        phase = self._coordinator.phase_of(self._tracked_entity_id)
+        """Phase (L1, L2, ...) with one power sensor per phase, else nothing.
+
+        A multi-phase load reads "L1+L2+L3" and has no single phase sensor.
+        """
+        coordinator = self._coordinator
+        attrs: dict[str, Any] = {}
+        if len(coordinator.points) > 1:
+            loc = coordinator.location_of(self._tracked_entity_id)
+            attrs[ATTR_MEASURING_POINT] = (
+                None if loc is None
+                else " + ".join(sorted(coordinator.point_name(p) for p in loc))
+            )
+        if len(coordinator.power_sensors) < 2:
+            return attrs
+        phases = coordinator.phases_of(self._tracked_entity_id) or []
         return {
-            ATTR_PHASE: f"L{sensors.index(phase) + 1}" if phase else None,
-            ATTR_PHASE_SENSOR: phase,
+            ATTR_PHASE: "+".join(coordinator.point_name(p) for p in phases) or None,
+            ATTR_PHASE_SENSOR: phases[0] if len(phases) == 1 else None,
+            **attrs,
         }
 
 
@@ -401,6 +425,46 @@ class OnTimeSensor(_UsageSensor):
     def native_value(self) -> float:
         stats = self._coordinator.get_stats(self._tracked_entity_id)
         return 0.0 if stats is None else round(stats.on_seconds / 3600, 4)
+
+
+class MeasuringPointSensor(_WattHoundSensor):
+    """Deepest measuring point(s) a device shows up on (diagnostic)."""
+
+    _attr_name = "Measuring Point"
+    _attr_icon = "mdi:sitemap-outline"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = None
+    _attr_state_class = None
+    _attr_native_unit_of_measurement = None
+    _attr_suggested_display_precision = None
+
+    def __init__(self, coordinator: PowerLearnerCoordinator, tracked_entity_id: str) -> None:
+        super().__init__(coordinator, tracked_entity_id)
+        self._attr_unique_id = f"{DOMAIN}_{tracked_entity_id}{MEASURING_POINT_SUFFIX}"
+
+    @property
+    def native_value(self) -> Optional[str]:
+        coordinator = self._coordinator
+        loc = coordinator.location_of(self._tracked_entity_id)
+        if loc is None:
+            return None
+        return " + ".join(sorted(coordinator.point_name(p) for p in loc))
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        coordinator = self._coordinator
+        stats = coordinator.get_stats(self._tracked_entity_id)
+        shares = {} if stats is None else stats.point_shares()
+        loc = coordinator.location_of(self._tracked_entity_id)
+        return {
+            "tracked_entity": self._tracked_entity_id,
+            "points": sorted(loc) if loc else [],
+            "seen_by": {
+                coordinator.point_name(p): round(100 * shares.get(p, 0.0))
+                for p in coordinator.points
+            },
+            "measurements": 0 if stats is None else stats.point_samples,
+        }
 
 
 class UnexplainedPowerSensor(SensorEntity):

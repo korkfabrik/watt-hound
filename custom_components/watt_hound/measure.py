@@ -18,12 +18,20 @@ measurement and solved later (see groups.py).
 
 A cluster is dirty if another device switched or dimmed within `clean_window`
 of it on a measuring point the cluster is read from.
+
+Measuring points: the mains sensors (one per phase) and optional sub-meters
+hanging off them. A single device's measurement records every point that saw
+the change (SEE_SHARE of the house change or more); from those votes each
+device learns the deepest point(s) it shows up on (see DeviceStats.location):
+a sub-meter rather than its phase, all phases of a multi-phase load.
 """
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+
+from .const import MIN_VALID_DELTA, SEE_SHARE
 
 Location = frozenset[str]
 
@@ -111,6 +119,14 @@ class Topology:
         """Change of the whole house: the sum of the mains sensors."""
         return sum(raw[p] for p in self.mains)
 
+    def seen(self, raw: dict[str, float], sign: int) -> Location:
+        """Points that saw a single device's change (at least SEE_SHARE of it)."""
+        threshold = max(MIN_VALID_DELTA, SEE_SHARE * sign * self.total(raw))
+        points = frozenset(p for p in self.points if p in raw and sign * raw[p] >= threshold)
+        if not points & set(self.mains):  # the house meter must see it too
+            return frozenset([max(self.mains, key=lambda p: sign * raw[p])])
+        return points
+
 
 def joins(cluster: list[SwitchEvent], event: SwitchEvent, sync_gap: float, link_window: float) -> bool:
     """True if `event` belongs to the same moment as `cluster`."""
@@ -154,7 +170,8 @@ class Equation:
 class ClusterResult:
     status: str  # "measured", "dirty" or "skipped"
     equations: list[Equation] = field(default_factory=list)
-    strongest: str | None = None  # single device: point with the largest change
+    seen: Location = frozenset()  # single device: points that saw the change
+    available: Location = frozenset()  # points that had a value
 
 
 def measure_cluster(
@@ -168,7 +185,8 @@ def measure_cluster(
 ) -> ClusterResult:
     """Decide clean/dirty and split the meter change into equations.
 
-    raw: change per measuring point (after − before), None if unreadable.
+    raw: change per measuring point (after − before), None if the mains are
+    unreadable; a sub-meter without a value is missing.
     nearby: other events around the cluster, which may disturb it.
     """
     ids = [e.entity_id for e in cluster]
@@ -194,12 +212,14 @@ def measure_cluster(
     if raw is None:
         return ClusterResult("skipped")
 
-    strongest = max(topo.mains, key=lambda p: cluster[0].sign * raw[p])
     if len(cluster) == 1:
         event = cluster[0]
-        loc = locs[event.entity_id] or frozenset([strongest])
+        seen = topo.seen(raw, event.sign)
+        loc = locs[event.entity_id] or topo.deepest(seen)
+        if any(p not in raw for p in loc):
+            return ClusterResult("skipped")  # its sub-meter has no value
         return ClusterResult(
-            "measured", [Equation(cluster, sum(raw[p] for p in loc))], strongest
+            "measured", [Equation(cluster, sum(raw[p] for p in loc))], seen, frozenset(raw)
         )
 
     points = {next(iter(loc)) for loc in locs.values() if len(loc) == 1} if union else set()
@@ -208,9 +228,10 @@ def measure_cluster(
         and all(len(loc) == 1 for loc in locs.values())
         and all(topo.single_chain(q) for q in points if topo.ancestors(q) & union)
     ):
-        # Every member on one known point: one equation per point
+        # Every member on one known point: one equation per point (a point
+        # without a value, e.g. a sub-meter that is down, is left out)
         equations = []
-        for point in sorted(union):
+        for point in sorted(union & raw.keys()):
             under = [e for e in cluster if topo.under(next(iter(locs[e.entity_id])), point)]
             equations.append(Equation(under, raw[point]))
         return ClusterResult("measured", equations)

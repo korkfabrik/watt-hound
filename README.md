@@ -27,8 +27,20 @@ Devices that switch in the **same moment** are different: see [Synced lights](#s
 With one power sensor per phase (e.g. a Shelly 3EM), WattHound adds them up and reads the change per phase:
 
 - Each device learns which phase it is on (attribute `phase`: L1, L2, L3).
+- Loads on several phases (heater, cooker, heat pump) are recognised as such: their power is the sum over the phases (`phase`: L1+L2+L3), not just the strongest phase.
 - Once both phases are known, two devices on **different phases** may switch at the same time: both measurements count.
 - Loads that change on other phases at the same moment (fridge, pump) do not disturb the measurement.
+
+### Sub-meters (measuring points)
+
+If you meter part of the house separately (a sub-distribution, one floor, one circuit), add those power sensors as **Sub-meters** under *Configure*. In a second step you choose the meter each one hangs off: a phase of the house meter or another sub-meter. Left empty, WattHound takes the upstream device from the Energy Dashboard (*individual devices* with a power sensor and *upstream device*), else it assumes all phases.
+
+- Each device learns the **deepest** measuring point it shows up on: the sub-meter rather than the phase it hangs off. There are fewer other loads, so the measurement is less noisy.
+- Devices behind different sub-meters do not disturb each other, even on the same phase, and they are measured separately even when switched together.
+- A sub-meter that is unavailable only pauses the devices behind it.
+- The diagnostic sensor *Measuring Point* of each device shows where it was found, and which share of its measurements each point saw (attribute `seen_by`). A sub-meter added later is judged only by the measurements since then.
+
+Do not add meters of single devices (plugs, Shelly 1PM) as sub-meters: those devices are skipped anyway, see [Entities](#entities).
 
 ### Dimmable lights
 
@@ -126,7 +138,7 @@ Settings can be changed later via the integration's **Configure** button, includ
 
 ## Entities
 
-For each tracked device, four sensors and a button are created. They belong to a WattHound device (manufacturer "WattHound") named after the light or switch. Example for `light.kitchen`:
+For each tracked device, four sensors (five with several phases or sub-meters) and a button are created. They belong to a WattHound device (manufacturer "WattHound") named after the light or switch. Example for `light.kitchen`:
 
 | Entity | State |
 |---|---|
@@ -134,6 +146,7 @@ For each tracked device, four sensors and a button are created. They belong to a
 | `sensor.kitchen_estimated_power` | Learned power while the light is on (at its current brightness for dimmable lights), `0` while it is off |
 | `sensor.kitchen_estimated_energy` | Energy in kWh at the learned power. **Add this one to the Energy Dashboard.** |
 | `sensor.kitchen_on_time` | Hours the light was on in total |
+| `sensor.kitchen_measuring_point` | Diagnostic, only with several phases or sub-meters: the measuring point(s) the light shows up on, e.g. `L1`, `UV OG` or `L1 + L2 + L3` (`unknown` until found). Attributes `seen_by` (share of measurements per point, in %), `points`, `measurements` |
 | `button.kitchen_reset_learned_power` | Forget the learned power, e.g. after changing the bulb. On-time and energy are kept. Can be pressed by automations (`button.press`). |
 
 The device **WattHound** has these as well:
@@ -155,7 +168,8 @@ Attributes of the *Learned Power* sensor:
 - `off_delta_avg` – average measured delta on turn-off
 - `dirty_count` – number of discarded dirty measurements
 - `last_clean_measurement` – timestamp of last good sample
-- `phase`, `phase_sensor` – phase the device is on (only with one power sensor per phase; `null` until known)
+- `phase`, `phase_sensor` – phase the device is on (only with one power sensor per phase; `null` until known). Multi-phase loads read `L1+L2+L3` and have no `phase_sensor`
+- `measuring_point` – the measuring point(s) the device is read from (only with several phases or sub-meters)
 - `power_by_brightness` – power per brightness range (dimmable lights only)
 
 On-time is counted from setup, also before a device has a learned value. Energy is counted from the moment a value is known. Neither is ever credited afterwards: a counter that jumps would put the whole amount into one hour of the Energy Dashboard. Energy and on-time survive restarts, a reset and a changed device.

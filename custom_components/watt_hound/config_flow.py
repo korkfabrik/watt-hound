@@ -5,6 +5,9 @@ Step 1 – user:     pick the power sensor(s): one for the whole house, or one
                    per phase (e.g. the three of a Shelly 3EM), which are added up
 Step 2 – timing:   measure_delay, clean_window, min_samples, max_samples
 Step 3 – tracking: track lights, track switches, excluded entities
+
+Options: everything above, plus sub-meters (measuring points below the house
+meter) and, in a second step, the meter each sub-meter hangs off.
 """
 from __future__ import annotations
 
@@ -29,7 +32,9 @@ from .const import (
     CONF_MAX_SAMPLES,
     CONF_MEASURE_DELAY,
     CONF_MIN_SAMPLES,
+    CONF_PARENTS,
     CONF_POWER_SENSOR,
+    CONF_SUB_METERS,
     CONF_TRACK_LIGHTS,
     CONF_TRACK_SWITCHES,
     CONF_VALIDATE_METERED,
@@ -239,6 +244,9 @@ class PowerLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
 class PowerLearnerOptionsFlow(OptionsFlow):
     """Allow editing settings after initial setup."""
 
+    def __init__(self) -> None:
+        self._input: dict[str, Any] = {}
+
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -247,8 +255,12 @@ class PowerLearnerOptionsFlow(OptionsFlow):
             user_input = _normalise(user_input)
             errors = _validate_power_sensors(self.hass, power_sensors(user_input))
             errors.update(_validate_timing(user_input))
+            errors.update(_validate_sub_meters(self.hass, user_input))
             if not errors:
-                return self.async_create_entry(data=user_input)
+                self._input = user_input
+                if user_input.get(CONF_SUB_METERS):
+                    return await self.async_step_parents()
+                return self.async_create_entry(data={**user_input, CONF_PARENTS: {}})
 
         current = {**self.config_entry.data, **self.config_entry.options}
         if user_input is not None:
@@ -268,6 +280,11 @@ class PowerLearnerOptionsFlow(OptionsFlow):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
+                vol.Optional(
+                    CONF_SUB_METERS, default=current.get(CONF_SUB_METERS, [])
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="sensor", multiple=True)
+                ),
                 vol.Required(
                     CONF_ENERGY_MIN_CONFIDENCE,
                     default=current.get(CONF_ENERGY_MIN_CONFIDENCE, 0),
@@ -280,3 +297,40 @@ class PowerLearnerOptionsFlow(OptionsFlow):
             }
         )
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+
+    async def async_step_parents(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """For each sub-meter: the meter(s) it hangs off; empty = automatic."""
+        subs = list(self._input.get(CONF_SUB_METERS) or [])
+        points = power_sensors(self._input) + subs
+        if user_input is not None:
+            parents = {
+                sub: [p for p in user_input.get(sub) or [] if p in points and p != sub]
+                for sub in subs
+            }
+            return self.async_create_entry(
+                data={**self._input, CONF_PARENTS: {k: v for k, v in parents.items() if v}}
+            )
+
+        stored = {**self.config_entry.data, **self.config_entry.options}.get(CONF_PARENTS) or {}
+        schema = {
+            vol.Optional(sub, default=stored.get(sub, [])): selector.EntitySelector(
+                selector.EntitySelectorConfig(
+                    domain="sensor", multiple=True,
+                    include_entities=[p for p in points if p != sub],
+                )
+            )
+            for sub in subs
+        }
+        return self.async_show_form(step_id="parents", data_schema=vol.Schema(schema))
+
+
+def _validate_sub_meters(hass: HomeAssistant, user_input: dict[str, Any]) -> dict[str, str]:
+    subs = user_input.get(CONF_SUB_METERS) or []
+    if set(subs) & set(power_sensors(user_input)):
+        return {CONF_SUB_METERS: "sub_meter_is_mains"}
+    for sensor_id in subs:
+        if (err := _validate_power_sensor(hass, sensor_id)) is not None:
+            return {CONF_SUB_METERS: err}
+    return {}

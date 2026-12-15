@@ -59,14 +59,20 @@
           "excluded_entities": "Ausgeschlossene Entitäten",
           "history_days": "Verlauf zurück (Tage)",
           "validate_metered": "Genauigkeit mit selbst messenden Geräten prüfen",
-          "energy_min_confidence": "Energie erst ab Konfidenz"
+          "energy_min_confidence": "Energie erst ab Konfidenz",
+          "sub_meters": "Unterzähler (Messpunkte)"
         },
         "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten. Du kannst zwischen einem Gesamtsensor und einem Sensor pro Phase wechseln.",
         "data_description": {
           "history_days": "Wie weit der Button „Learn from history“ am WattHound-Gerät zurückliest. Gelesen wird nur die Zeit vor der Einrichtung von WattHound, nichts wird doppelt gezählt.",
           "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Accuracy*).",
-          "energy_min_confidence": "Die geschätzte Energie zählt erst, wenn die Konfidenz eines Geräts diesen Wert erreicht (0 = immer). Gezählt wird ab diesem Moment; die Zeit davor wird nicht nachgetragen, das Energie-Dashboard bekommt also keinen Sprung."
+          "energy_min_confidence": "Die geschätzte Energie zählt erst, wenn die Konfidenz eines Geräts diesen Wert erreicht (0 = immer). Gezählt wird ab diesem Moment; die Zeit davor wird nicht nachgetragen, das Energie-Dashboard bekommt also keinen Sprung.",
+          "sub_meters": "Leistungssensoren, die einen Teil des Hauses messen: eine Unterverteilung, einen Stromkreis, ein Stockwerk (z. B. ein Shelly Pro 3EM in der Verteilung im OG). Lichter dahinter werden dort gemessen, mit weniger Rauschen. Nicht für einzelne Geräte: die haben ihren eigenen Leistungssensor."
         }
+      },
+      "parents": {
+        "title": "WattHound – Messpunkte",
+        "description": "Wähle für jeden Unterzähler den Zähler davor: eine Phase des Hauszählers oder einen anderen Unterzähler. Leer lassen: das vorgeschaltete Gerät aus dem Energie-Dashboard, sonst alle Phasen (immer sicher, nur ungenauer)."
       }
     },
     "error": {
@@ -75,7 +81,8 @@
       "sensor_not_numeric": "Sensorwert ist keine Zahl. Nur numerische Leistungssensoren werden unterstützt.",
       "must_be_positive": "Wert muss größer als null sein.",
       "window_smaller_than_delay": "Das saubere Fenster sollte mindestens so groß wie die Messverzögerung sein.",
-      "sensor_wrong_unit": "Der Sensor muss die Leistung in W oder kW melden."
+      "sensor_wrong_unit": "Der Sensor muss die Leistung in W oder kW melden.",
+      "sub_meter_is_mains": "Ein Unterzähler kann nicht gleichzeitig Sensor des Hauszählers sein."
     }
   }
 }

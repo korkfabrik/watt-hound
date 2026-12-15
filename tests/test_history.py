@@ -157,3 +157,58 @@ async def test_history_learns_synced_lights(hass: HomeAssistant, freezer) -> Non
     assert state.attributes["synced_with"] == ["light.hall"]
     assert float(hass.states.get("sensor.hall_learned_power").state) == 40.0
     assert "6 moments with several devices" in _message(hass)
+
+
+async def test_history_learns_measuring_points(hass: HomeAssistant, freezer) -> None:
+    """Three phases plus a sub-meter: the same rules as live measuring."""
+    from custom_components.watt_hound.const import CONF_PARENTS, CONF_POWER_SENSOR, CONF_SUB_METERS
+    from tests.test_integration import PHASES
+
+    sub = "sensor.uv_og_power"
+    base = dict(zip(PHASES + [sub], (200, 100, 50, 30)))
+
+    def meters(**delta):
+        for i, sensor in enumerate(PHASES + [sub]):
+            key = ["l1", "l2", "l3", "uv"][i]
+            hass.states.async_set(sensor, str(base[sensor] + delta.get(key, 0)), W)
+
+    start = dt_util.utcnow()
+    freezer.move_to(start - timedelta(days=5))
+    meters()
+    _light(hass, "light.kitchen", "off")
+    hass.states.async_set("switch.heater", "off", {"friendly_name": "Heater"})
+    await _step(hass, freezer, 60)
+    for _ in range(3):
+        _light(hass, "light.kitchen", "on")
+        await _step(hass, freezer, 1)
+        meters(l1=60, uv=60)
+        await _step(hass, freezer, 20)
+        _light(hass, "light.kitchen", "off")
+        await _step(hass, freezer, 1)
+        meters()
+        await _step(hass, freezer, 20)
+        hass.states.async_set("switch.heater", "on", {"friendly_name": "Heater"})
+        await _step(hass, freezer, 1)
+        meters(l1=1000, l2=1000, l3=1000)
+        await _step(hass, freezer, 20)
+        hass.states.async_set("switch.heater", "off", {"friendly_name": "Heater"})
+        await _step(hass, freezer, 1)
+        meters()
+        await _step(hass, freezer, 20)
+    await _step(hass, freezer, 3600)
+    await async_wait_recording_done(hass)
+    freezer.move_to(start)
+
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        data={**CONFIG, CONF_POWER_SENSOR: PHASES, CONF_SUB_METERS: [sub], CONF_PARENTS: {sub: [PHASES[0]]}},
+        unique_id=",".join(PHASES),
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    assert float(hass.states.get("sensor.heater_learned_power").state) == 3000.0
+    assert hass.states.get("sensor.heater_learned_power").attributes["phase"] == "L1+L2+L3"
+    assert hass.states.get("sensor.kitchen_measuring_point").state == "uv og power"
+    assert float(hass.states.get(LEARNED).state) == 60.0

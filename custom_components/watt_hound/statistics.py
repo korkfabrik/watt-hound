@@ -18,9 +18,10 @@ Strategy:
 from __future__ import annotations
 
 import statistics
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from homeassistant.util import dt as dt_util
 
@@ -34,6 +35,9 @@ from .const import (
     CHANGE_SHARE,
     CHANGE_SPREAD,
 )
+
+if TYPE_CHECKING:
+    from .measure import Topology
 
 
 def bucket_of(level: float) -> int:
@@ -104,8 +108,12 @@ class DeviceStats:
     dirty_count: int = 0
     last_clean_ts: Optional[str] = None  # ISO string for serialisation
     max_samples: int = 30
-    # Phase detection: clean measurements per power sensor (phase)
-    phase_votes: dict[str, int] = field(default_factory=dict)
+    # Measuring points: clean measurements that showed up on each point
+    # (phase or sub-meter), out of point_checked measurements in which that
+    # point had a value (a sub-meter added later starts from zero)
+    point_votes: dict[str, int] = field(default_factory=dict)
+    point_checked: dict[str, int] = field(default_factory=dict)
+    point_samples: int = 0
     # Usage: total on-time and energy, both only ever counted forward
     on_seconds: float = 0.0
     energy_wh: float = 0.0
@@ -275,24 +283,46 @@ class DeviceStats:
     # Phase detection
     # ------------------------------------------------------------------
 
-    def add_phase_vote(self, sensor_id: str) -> None:
-        self.phase_votes[sensor_id] = self.phase_votes.get(sensor_id, 0) + 1
+    def add_point_votes(self, seen: Iterable[str], available: Iterable[str]) -> None:
+        """One clean measurement: the points it showed up on, of those readable."""
+        self.point_samples += 1
+        for point in available:
+            self.point_checked[point] = self.point_checked.get(point, 0) + 1
+        for point in seen:
+            self.point_votes[point] = self.point_votes.get(point, 0) + 1
 
-    def phase(
-        self, sensors: list[str], min_votes: int = 2, min_share: float = 0.6
-    ) -> Optional[str]:
-        """The power sensor (phase) this device is on, once the votes agree.
+    def merge_points(self, other: "DeviceStats") -> None:
+        for point, n in other.point_votes.items():
+            self.point_votes[point] = self.point_votes.get(point, 0) + n
+        for point, n in other.point_checked.items():
+            self.point_checked[point] = self.point_checked.get(point, 0) + n
+        self.point_samples += other.point_samples
 
-        None with a single power sensor or while undecided.
+    def point_shares(self, min_checked: int = 1) -> dict[str, float]:
+        """Share of the measurements each point saw (0.0 – 1.0)."""
+        return {
+            p: min(self.point_votes.get(p, 0) / n, 1.0)
+            for p, n in self.point_checked.items()
+            if n >= min_checked
+        }
+
+    def location(
+        self, topo: "Topology", min_votes: int = 2, min_share: float = 0.6
+    ) -> Optional[frozenset[str]]:
+        """Measuring point(s) the device is read from, once the votes agree.
+
+        The deepest of the points that saw it most of the time: a sub-meter
+        rather than the phase it hangs off; all phases of a multi-phase load.
         """
-        if len(sensors) < 2:
+        if len(topo.points) == 1:
+            return frozenset(topo.points)
+        if self.point_samples < min_votes:
             return None
-        votes = {s: n for s, n in self.phase_votes.items() if s in sensors}
-        total = sum(votes.values())
-        if total < min_votes:
-            return None
-        best = max(votes, key=votes.__getitem__)
-        return best if votes[best] / total >= min_share else None
+        seen = [
+            p for p, share in self.point_shares(min_votes).items()
+            if p in topo.points and share >= min_share
+        ]
+        return topo.deepest(seen) if seen else None
 
     # ------------------------------------------------------------------
     # Usage accounting
@@ -417,7 +447,9 @@ class DeviceStats:
             "dirty_count": self.dirty_count,
             "last_clean_ts": self.last_clean_ts,
             "max_samples": self.max_samples,
-            "phase_votes": self.phase_votes,
+            "point_votes": self.point_votes,
+            "point_checked": self.point_checked,
+            "point_samples": self.point_samples,
             "on_seconds": round(self.on_seconds, 1),
             "energy_wh": round(self.energy_wh, 4),
             "level_deltas": self.level_deltas,
@@ -436,7 +468,14 @@ class DeviceStats:
         obj.dirty_count = int(data.get("dirty_count", 0))
         obj.last_clean_ts = data.get("last_clean_ts")
         obj.max_samples = int(data.get("max_samples", 30))
-        obj.phase_votes = {str(k): int(v) for k, v in (data.get("phase_votes") or {}).items()}
+        if "point_votes" in data:
+            obj.point_votes = {str(k): int(v) for k, v in (data["point_votes"] or {}).items()}
+            obj.point_checked = {str(k): int(v) for k, v in (data.get("point_checked") or {}).items()}
+            obj.point_samples = int(data.get("point_samples", 0))
+        else:  # before 0.7.0: one vote per measurement for the strongest phase
+            obj.point_votes = {str(k): int(v) for k, v in (data.get("phase_votes") or {}).items()}
+            obj.point_samples = sum(obj.point_votes.values())
+            obj.point_checked = dict.fromkeys(obj.point_votes, obj.point_samples)
         obj.on_seconds = float(data.get("on_seconds", 0.0))
         obj.energy_wh = float(data.get("energy_wh", 0.0))
         obj.level_deltas = {

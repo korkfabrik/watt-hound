@@ -28,8 +28,8 @@ from homeassistant.util import dt as dt_util
 from .const import (
     MAX_VALID_DELTA,
     MIN_VALID_DELTA,
-    PHASE_MIN_SHARE,
-    PHASE_MIN_VOTES,
+    POINT_MIN_SHARE,
+    POINT_MIN_VOTES,
     SYNC_GAP,
 )
 from .coordinator import apply_equation
@@ -142,7 +142,8 @@ async def async_learn_from_history(
         return HistoryResult()
 
     entities = coordinator.all_tracked_entities()
-    sensors = coordinator.power_sensors
+    sensors = coordinator.points  # mains first, then sub-meters
+    mains = coordinator.power_sensors
     if not entities or not sensors:
         return HistoryResult()
 
@@ -156,7 +157,7 @@ async def async_learn_from_history(
 
     learned: dict[str, DeviceStats] = {}
     groups = GroupStore(coordinator.max_samples)
-    single = len(sensors) == 1
+    topo = coordinator.topology
 
     def stats_of(entity_id: str) -> DeviceStats:
         return learned.setdefault(
@@ -164,16 +165,12 @@ async def async_learn_from_history(
         )
 
     def location_of(entity_id: str) -> Location | None:
-        """Phase from live and history votes together."""
-        if single:
-            return frozenset(sensors)
-        votes = dict(getattr(coordinator.get_stats(entity_id), "phase_votes", {}) or {})
-        if (hist := learned.get(entity_id)) is not None:
-            for sensor, n in hist.phase_votes.items():
-                votes[sensor] = votes.get(sensor, 0) + n
-        probe = DeviceStats(entity_id=entity_id, phase_votes=votes)
-        phase = probe.phase(sensors, PHASE_MIN_VOTES, PHASE_MIN_SHARE)
-        return None if phase is None else frozenset([phase])
+        """Measuring point from live and history votes together."""
+        probe = DeviceStats(entity_id=entity_id)
+        for stats in (coordinator.get_stats(entity_id), learned.get(entity_id)):
+            if stats is not None:
+                probe.merge_points(stats)
+        return probe.location(topo, POINT_MIN_VOTES, POINT_MIN_SHARE)
 
     factors = []
     for sensor in sensors:
@@ -183,7 +180,7 @@ async def async_learn_from_history(
 
     delay = timedelta(seconds=coordinator.measure_delay)
     replay = _Replay(
-        events, sensors, delay, coordinator.clean_window, coordinator.topology,
+        events, sensors, mains, delay, coordinator.clean_window, topo,
         location_of, stats_of, groups, result,
     )
     moments = clusters(events, SYNC_GAP)
@@ -222,11 +219,12 @@ class _Replay:
     """Measures moments from history like live ones."""
 
     def __init__(
-        self, events, sensors, delay, window, topo, location_of, stats_of, groups, result
+        self, events, sensors, mains, delay, window, topo, location_of, stats_of, groups, result
     ) -> None:
         self.events: list[SwitchEvent] = events
         self.times = [e.ts for e in events]
         self.sensors = sensors
+        self.mains = mains
         self.delay = delay
         self.window = window
         self.topo = topo
@@ -247,12 +245,14 @@ class _Replay:
         for entity_id in members:
             self.stats_of(entity_id).add_switch(sorted(members - {entity_id}))
 
-        before = [s.at(first) for s in self.series]
-        after = [s.at(last + self.delay) for s in self.series]
-        raw = (
-            None if any(v is None for v in before + after)
-            else {s: a - b for s, a, b in zip(self.sensors, after, before)}
-        )
+        raw: dict[str, float] | None = {}
+        for sensor, series in zip(self.sensors, self.series):
+            before, after = series.at(first), series.at(last + self.delay)
+            if before is not None and after is not None:
+                raw[sensor] = after - before
+            elif sensor in self.mains:
+                raw = None  # the house meter has to be readable
+                break
         res = measure_cluster(
             moment, raw, nearby, self.window, self.delay.total_seconds(),
             self.topo, self.location_of,
@@ -267,13 +267,13 @@ class _Replay:
             return
         if len(moment) > 1:
             self.result.group += 1
-        vote = res.strongest if len(moment) == 1 and len(self.sensors) > 1 else None
+        vote = len(moment) == 1 and len(self.sensors) > 1
 
         def _measure(event: SwitchEvent, stats: DeviceStats, delta: float) -> None:
             if MIN_VALID_DELTA <= delta <= MAX_VALID_DELTA:
                 stats.add_measurement(delta, event.kind, event.ts, event.level)
-                if vote is not None:
-                    stats.add_phase_vote(vote)
+                if vote and res.seen:
+                    stats.add_point_votes(res.seen, res.available)
                 self.result.clean += 1
             else:
                 _LOGGER.debug(
