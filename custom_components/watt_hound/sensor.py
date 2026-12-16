@@ -79,8 +79,10 @@ ENERGY_SUFFIX = "_estimated_energy"
 ON_TIME_SUFFIX = "_on_time"
 MEASURING_POINT_SUFFIX = "_measuring_point"
 RESET_SUFFIX = "_reset"  # button.py
+CALIBRATE_SUFFIX = "_calibrate"  # button.py
 DEVICE_SUFFIXES = (
-    ESTIMATED_SUFFIX, ENERGY_SUFFIX, ON_TIME_SUFFIX, MEASURING_POINT_SUFFIX, RESET_SUFFIX
+    ESTIMATED_SUFFIX, ENERGY_SUFFIX, ON_TIME_SUFFIX, MEASURING_POINT_SUFFIX, RESET_SUFFIX,
+    CALIBRATE_SUFFIX,
 )
 
 
@@ -158,6 +160,9 @@ def _async_remove_untracked(
         state = hass.states.get(tracked)
         if reg_entry.unique_id.endswith(MEASURING_POINT_SUFFIX) and len(coordinator.points) < 2:
             ent_reg.async_remove(reg_entry.entity_id)  # one meter only: nothing to locate
+            continue
+        if reg_entry.unique_id.endswith(CALIBRATE_SUFFIX) and not coordinator.calibration.enabled(tracked):
+            ent_reg.async_remove(reg_entry.entity_id)  # no longer enabled for calibration
             continue
         if coordinator.is_tracked_by_registry(tracked) and (
             state is None or not is_group_state(state)

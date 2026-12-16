@@ -20,6 +20,7 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
+from .calibration import Calibration
 from .coordinator import PowerLearnerCoordinator
 from .history import HistoryResult, async_learn_from_history
 
@@ -37,7 +38,17 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         hass, entry.entry_id, config, created_at=entry.created_at
     )
     await coordinator.async_setup()
+    coordinator.calibration = Calibration(hass, entry, coordinator)
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
+
+    # A calibration cut short by a restart: lights and automations back first
+    @callback
+    def _restore_calibration(_hass: HomeAssistant) -> None:
+        entry.async_create_background_task(
+            hass, coordinator.calibration.async_restore_pending(), f"{DOMAIN} restore calibration"
+        )
+
+    entry.async_on_unload(async_at_started(hass, _restore_calibration))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     entry.async_on_unload(entry.add_update_listener(_async_update_listener))
@@ -60,6 +71,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         coordinator: PowerLearnerCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
+        await coordinator.calibration.async_unload()
         await coordinator.async_unload()
     return unload_ok
 
@@ -67,6 +79,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete learned data when the integration entry is removed."""
     await Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}.{entry.entry_id}").async_remove()
+    await Store(hass, STORAGE_VERSION, f"{DOMAIN}.calibration.{entry.entry_id}").async_remove()
 
 
 async def async_remove_config_entry_device(

@@ -39,6 +39,14 @@
 - Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
 - Learning from history uses the same rules
 
+## Done in 0.8.0
+- Calibration: button per enabled light (opt-in list in the options), started by pressing twice within 2 minutes after the plan notification; synced partners are calibrated in the same run
+- Always starts at 100 % with 60 s warm-up; dimmable lights optionally in all ranges (dimming chain 100/65/40/15 % plus on/off checks at 15 %), `transition: 0`
+- Selected sync automations are paused and always switched back on; full state (on/off, brightness, colour) restored, also after an HA restart mid-run
+- Stops on manual operation, unavailable light or meter, too many spoilt measurements, stop button and limits (8 lights, 160 actions, 45 min); every action in the logbook
+- CI guard: the only service-call site is the calibration, and no service is called while learning
+- Open: suggest calibration at low confidence
+
 ## Safety principles (apply to every feature)
 - WattHound observes only. It never switches anything on its own. The only exception is a calibration run started manually by the user
 - Guard in CI: a test asserts that no service is called outside a calibration run
@@ -78,15 +86,6 @@
   - Morning summary: was the night normal, or how much above base load, on which point, from when to when
   - 22:00 info: is consumption unusually high right now compared to a typical evening (e.g. median of the last weeks at that time), so things can be switched off before bed
 - Meter unavailable or implausible: pause, no false message (see safety principles)
-
-## Then – Calibration (synced lights and dimmable lights)
-- Problem left after 0.6.0: members that never switch apart only have an estimated share; dimmable lights only have values for the brightness ranges they happened to be used in
-- Calibration button per group or light (manual only, see safety principles), suggested at low confidence: select the sync automations in the options, turn them off, switch each member alone with settle time, only count runs without other load changes, always turn the automations back on (also on error/abort)
-- Always start at 100 % and let the lamp warm up first (LED drivers drift while warming), then measure
-- Dimmable lights, option "100 % only" or "all ranges": steps at about 100, 65, 40 and 15 % (not 1 %, drivers behave erratically at the bottom), `transition: 0`. Measure a dimming chain downwards (each step is a measurement, fewer switch cycles for drivers and relays) plus a few direct on/off runs at 100 % and 15 % as a check. Results go into the brightness ranges
-- Confirmation before start shows steps, cycles and expected duration (about 5 min per lamp for all ranges); colour temperature is not calibrated
-- Restore full state afterwards: on/off, brightness, colour
-- CI guard: a test asserts that no service is called outside a calibration run
 
 ## Then – More device types
 - `fan` (speeds, handled like brightness ranges)

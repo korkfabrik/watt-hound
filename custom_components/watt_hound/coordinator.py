@@ -201,11 +201,19 @@ class PowerLearnerCoordinator:
         self._new_entity_callbacks: list[Callable[[str], None]] = []
         self._ent_reg = er.async_get(hass)
         self._energy_parents: dict[str, list[str]] = {}
+        # Lights being calibrated: their switch events are measured by the
+        # calibration, not here (they still disturb other measurements)
+        self.calibrating: set[str] = set()
+        self.calibration: Any = None  # calibration.Calibration, set in __init__
         self.topology = self._build_topology()
 
     # ------------------------------------------------------------------
     # Properties from config
     # ------------------------------------------------------------------
+
+    @property
+    def config(self) -> dict:
+        return self._config
 
     @property
     def power_sensors(self) -> list[str]:
@@ -429,6 +437,9 @@ class PowerLearnerCoordinator:
         self._recent_events.append(event)
         self._prune_recent_events(now)
 
+        if entity_id in self.calibrating:
+            return
+
         ref = self.reference_sensor(entity_id)
         ref_before = self._read_sensor(ref) if ref else None
 
@@ -568,6 +579,30 @@ class PowerLearnerCoordinator:
         )
 
     @callback
+    def learn_calibrated(
+        self, entity_id: str, power: float, kind: str, ts: datetime, level: float | None
+    ) -> None:
+        """A measurement from a calibration run."""
+        stats = self._get_or_create_stats(entity_id)
+        change = stats.observe(power, kind, ts, level, self.min_samples)
+        if change is not None:
+            self._report_change(entity_id, *change)
+        self._solution = None
+        _LOGGER.debug("%s: calibrated %s %.1f W at %s", entity_id, kind, power, level)
+        self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
+        self._notify_listeners()
+
+    @callback
+    def add_point_votes(self, entity_id: str, result: ClusterResult) -> None:
+        if result.seen and len(self.points) > 1:
+            self._get_or_create_stats(entity_id).add_point_votes(result.seen, result.available)
+
+    @callback
+    def calibration_done(self) -> None:
+        self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
+        self._notify_listeners()
+
+    @callback
     def reset(self, entity_id: str) -> None:
         """Forget what was learned for a device (e.g. after changing the bulb)."""
         stats = self._stats.get(entity_id)
@@ -656,6 +691,14 @@ class PowerLearnerCoordinator:
         if not values or any(v is None for v in values):
             return None
         return values  # type: ignore[return-value]
+
+    def recent_events(self) -> list[SwitchEvent]:
+        """Switch and dim events of the last seconds, for dirty detection."""
+        self._prune_recent_events(dt_util.utcnow())
+        return list(self._recent_events)
+
+    def read_points(self) -> Optional[dict[str, float]]:
+        return self._read_points()
 
     def _read_points(self) -> Optional[dict[str, float]]:
         """Power per measuring point; None without the mains, sub-meters may miss."""

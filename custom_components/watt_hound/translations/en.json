@@ -60,14 +60,20 @@
           "history_days": "History lookback (days)",
           "validate_metered": "Check accuracy with devices that measure themselves",
           "energy_min_confidence": "Energy only from confidence",
-          "sub_meters": "Sub-meters (measuring points)"
+          "sub_meters": "Sub-meters (measuring points)",
+          "calibration_entities": "Lights and switches that may be calibrated",
+          "calibration_automations": "Automations to pause during calibration",
+          "calibration_levels": "Calibrate dimmable lights at"
         },
         "description": "Changes take effect immediately; learned values are kept. You can switch between one total sensor and one sensor per phase.",
         "data_description": {
           "history_days": "How far back the \"Learn from history\" button on the WattHound device reads. Only the time before WattHound was set up is read, so nothing is counted twice.",
           "validate_metered": "Also learns lights and switches whose device has its own power sensor (Shelly Plug, 1PM, ...) and compares the result with that sensor. Shows how accurate WattHound is in your home (sensor *Accuracy*).",
           "energy_min_confidence": "Estimated energy counts only once a device's confidence reaches this value (0 = always). Counting starts at that moment; nothing is added afterwards for the time before, so the Energy Dashboard gets no jump.",
-          "sub_meters": "Power sensors that measure part of the house: a sub-distribution, one circuit, one floor (e.g. a Shelly Pro 3EM in the upstairs panel). Lights behind them are measured there, with less noise. Not for single devices: those have their own power sensor."
+          "sub_meters": "Power sensors that measure part of the house: a sub-distribution, one circuit, one floor (e.g. a Shelly Pro 3EM in the upstairs panel). Lights behind them are measured there, with less noise. Not for single devices: those have their own power sensor.",
+          "calibration_entities": "Only these are ever switched by WattHound, and only when you start a calibration with *Calibrate* on their device. Leave out anything that must not be switched off (fridge, freezer, pumps, heating).",
+          "calibration_automations": "Sync automations that switch lights together (e.g. entrance → wardrobe). They are paused during a calibration and switched back on afterwards, if they were on before.",
+          "calibration_levels": "100 % only (quick), or also 65, 40 and 15 % (about 5 minutes per light, every brightness range gets its own values)."
         }
       },
       "parents": {
@@ -83,6 +89,14 @@
       "window_smaller_than_delay": "Clean window should be at least as large as the measure delay.",
       "sensor_wrong_unit": "Sensor must report power in W or kW.",
       "sub_meter_is_mains": "A sub-meter cannot also be a house meter sensor."
+    }
+  },
+  "selector": {
+    "calibration_levels": {
+      "options": {
+        "full": "100 % only",
+        "all": "All brightness ranges"
+      }
     }
   }
 }

@@ -1,0 +1,613 @@
+"""
+Calibration: the only time WattHound switches anything.
+
+Started by hand only: press *Calibrate* on a light's WattHound device, read
+the plan in the notification, press again within CAL_CONFIRM_SECONDS. Nothing
+else in WattHound calls a service (a test checks that).
+
+A run:
+  1. Plan: the light plus the lights it usually switches together with, as far
+     as they are enabled for calibration. Steps, switch actions and duration
+     are shown before the start; limits on lights, switch actions and time.
+  2. Save the previous state (on/off, brightness, colour) and the paused
+     automations to disk, before anything is switched.
+  3. Pause the automations selected in the options (only those that are on).
+  4. Switch every light off, then calibrate one light after the other alone:
+     on at 100 % and warm up, off/on measurements at 100 %, for dimmable
+     lights optionally a dimming chain 100 → 65 → 40 → 15 % → off and on/off
+     checks at 15 %. Every measurement follows the live rules (clean window,
+     measuring points); measurements spoilt by other loads are dropped.
+  5. Always, also on abort or error: restore every light's state and switch
+     the paused automations back on. Then delete the saved state. If Home
+     Assistant stops before that, the saved state is restored on the next
+     start.
+
+Abort: *Stop calibration* on the WattHound device, a light of the run operated
+by anyone else, a light that becomes unavailable or does not react, the meter
+unavailable, the time limit, too many spoilt measurements.
+Every switch action is written to the logbook.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any
+
+from homeassistant.components import persistent_notification
+from homeassistant.const import (
+    ATTR_ENTITY_ID,
+    ATTR_SUPPORTED_FEATURES,
+    EVENT_STATE_CHANGED,
+    STATE_OFF,
+    STATE_ON,
+    STATE_UNAVAILABLE,
+    STATE_UNKNOWN,
+)
+from homeassistant.core import Context, Event, HomeAssistant, State, callback
+from homeassistant.helpers.event import async_call_later
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    CAL_BRIGHTNESS_TOLERANCE,
+    CAL_CHAIN_RUNS,
+    CAL_CHECK_RUNS,
+    CAL_CONFIRM_SECONDS,
+    CAL_DIM_STEPS,
+    CAL_FULL_MEASUREMENTS,
+    CAL_LEVELS_ALL,
+    CAL_MAX_DISTURBED,
+    CAL_MAX_ENTITIES,
+    CAL_MAX_SWITCHES,
+    CAL_MIN_PAUSE,
+    CAL_TIME_LIMIT,
+    CAL_WARMUP,
+    CONF_CAL_AUTOMATIONS,
+    CONF_CAL_ENTITIES,
+    CONF_CAL_LEVELS,
+    DOMAIN,
+    MAX_VALID_DELTA,
+    MIN_VALID_DELTA,
+    STORAGE_VERSION,
+)
+from .measure import SwitchEvent, measure_cluster
+
+if TYPE_CHECKING:
+    from homeassistant.config_entries import ConfigEntry
+
+    from .coordinator import PowerLearnerCoordinator
+
+_LOGGER = logging.getLogger(__name__)
+
+NOTIFICATION_ID = f"{DOMAIN}_calibration"
+DOMAINS = ("light", "switch")  # never anything else
+_TRANSITION = 32  # LightEntityFeature.TRANSITION
+_COLOUR_ATTRS = {
+    "color_temp": "color_temp_kelvin",
+    "hs": "hs_color",
+    "rgb": "rgb_color",
+    "rgbw": "rgbw_color",
+    "rgbww": "rgbww_color",
+    "xy": "xy_color",
+}
+
+
+class _Abort(Exception):
+    """Stop the run; the message says why."""
+
+
+@dataclass
+class Step:
+    action: str  # "on", "off" or "dim"
+    level: int | None = None  # brightness in % (dimmable lights)
+    measure: bool = True
+    wait: float = 0.0  # extra wait afterwards (warm-up)
+
+
+def plan_steps(dimmable: bool, all_levels: bool) -> list[Step]:
+    """Steps for one light, which is off at the start and the end."""
+    top = 100 if dimmable else None
+    steps = [Step("on", top, measure=False, wait=CAL_WARMUP)]
+    for i in range(CAL_FULL_MEASUREMENTS):  # off, on, off, on, off
+        steps.append(Step("off") if i % 2 == 0 else Step("on", top))
+    if steps[-1].action == "on":
+        steps.append(Step("off"))
+    if dimmable and all_levels:
+        for _ in range(CAL_CHAIN_RUNS):
+            steps.append(Step("on", 100))
+            steps.extend(Step("dim", level) for level in CAL_DIM_STEPS)
+            steps.append(Step("off"))
+        for _ in range(CAL_CHECK_RUNS):
+            steps += [Step("on", CAL_DIM_STEPS[-1]), Step("off")]
+    return steps
+
+
+@dataclass
+class Plan:
+    entities: list[str]
+    steps: dict[str, list[Step]]
+    automations: list[str]  # to pause: selected in the options and on now
+    switches: int = 0
+    seconds: float = 0.0
+    dimmable: set[str] = field(default_factory=set)
+
+
+def is_dimmable(state: State | None) -> bool:
+    if state is None or state.domain != "light":
+        return False
+    modes = state.attributes.get("supported_color_modes") or []
+    return any(mode not in ("onoff", "unknown") for mode in modes)
+
+
+def _snapshot(state: State) -> dict[str, Any]:
+    attrs = {
+        k: v for k, v in state.attributes.items()
+        if k in ("brightness", "color_mode", ATTR_SUPPORTED_FEATURES, *_COLOUR_ATTRS.values())
+        and v is not None
+    }
+    return {"state": state.state, "attributes": attrs}
+
+
+class Calibration:
+    """Calibration runs of one config entry."""
+
+    def __init__(
+        self, hass: HomeAssistant, entry: ConfigEntry, coordinator: PowerLearnerCoordinator
+    ) -> None:
+        self.hass = hass
+        self.entry = entry
+        self.coordinator = coordinator
+        self._config = coordinator.config
+        self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.calibration.{entry.entry_id}")
+        self.running = False
+        self.current: str | None = None  # light being calibrated
+        self._pending: tuple[str, Plan, datetime] | None = None
+        self._abort: str | None = None
+        self._waiter = None
+        self._contexts: set[str] = set()
+        self._expected: dict[str, tuple[str, int | None]] = {}
+        self._last_switch: dict[str, datetime] = {}
+        self._switches = 0
+        self._deadline: datetime | None = None
+        self._task = None
+
+    # ------------------------------------------------------------------
+    # Configuration
+    # ------------------------------------------------------------------
+
+    def enabled(self, entity_id: str) -> bool:
+        """Only lights and switches the user enabled for calibration."""
+        return (
+            entity_id.split(".", 1)[0] in DOMAINS
+            and entity_id in (self._config.get(CONF_CAL_ENTITIES) or [])
+        )
+
+    @property
+    def all_levels(self) -> bool:
+        return self._config.get(CONF_CAL_LEVELS) == CAL_LEVELS_ALL
+
+    @property
+    def step_seconds(self) -> float:
+        return max(self.coordinator.measure_delay + 2, CAL_MIN_PAUSE)
+
+    # ------------------------------------------------------------------
+    # Plan and confirmation
+    # ------------------------------------------------------------------
+
+    def make_plan(self, entity_id: str) -> Plan | str:
+        """The run for a light and its synced partners, or why it cannot run."""
+        if not self.enabled(entity_id):
+            return f"{self._name(entity_id)} is not enabled for calibration (WattHound → Configure)."
+        entities = [entity_id] + [
+            e for e in self.coordinator.synced_with(entity_id) if self.enabled(e)
+        ]
+        entities = list(dict.fromkeys(entities))[:CAL_MAX_ENTITIES]
+        for e in entities:
+            state = self.hass.states.get(e)
+            if state is None or state.state not in (STATE_ON, STATE_OFF):
+                return f"{self._name(e)} is not available."
+        if self.coordinator.house_power() is None:
+            return "The power sensor has no value."
+        automations = [
+            a for a in self._config.get(CONF_CAL_AUTOMATIONS) or []
+            if a.startswith("automation.") and (s := self.hass.states.get(a)) and s.state == STATE_ON
+        ]
+        plan = Plan(entities, {}, automations)
+        for e in entities:
+            dimmable = is_dimmable(self.hass.states.get(e))
+            if dimmable:
+                plan.dimmable.add(e)
+            steps = plan_steps(dimmable, self.all_levels)
+            plan.steps[e] = steps
+            plan.switches += len(steps)
+            plan.seconds += sum(self.step_seconds + s.wait for s in steps)
+        plan.switches += 2 * len(entities)  # switch off before, restore after
+        plan.seconds += self.step_seconds * len(entities)
+        if plan.switches > CAL_MAX_SWITCHES or plan.seconds > CAL_TIME_LIMIT:
+            return "Too many lights for one run. Calibrate fewer lights at once."
+        return plan
+
+    def _describe(self, plan: Plan) -> str:
+        lights = ", ".join(
+            self._name(e) + (
+                " (dimmable: " + ("100 %, 65 %, 40 %, 15 %" if self.all_levels else "100 %") + ")"
+                if e in plan.dimmable else ""
+            )
+            for e in plan.entities
+        )
+        paused = ", ".join(self._name(a) for a in plan.automations) or "none"
+        return (
+            f"**Lights:** {lights}\n\n"
+            f"**Switch actions:** {plan.switches}, about {round(plan.seconds / 60)} min "
+            f"(warm-up at 100 % first)\n\n"
+            f"**Automations paused meanwhile:** {paused}\n\n"
+            "Each light is switched alone, nothing else should change meanwhile. Afterwards "
+            "every light gets its previous state back (on/off, brightness, colour) and the "
+            "paused automations are switched back on, also if the run is stopped.\n\n"
+            "Stop at any time: *Stop calibration* on the WattHound device, or switch one of "
+            "these lights yourself."
+        )
+
+    @callback
+    def press(self, entity_id: str) -> None:
+        """First press shows the plan, a second one within the time starts it."""
+        if self.running:
+            self._notify(
+                f"A calibration is running ({self._name(self.current or '')}). "
+                "Stop it first with *Stop calibration* on the WattHound device."
+            )
+            return
+        now = dt_util.utcnow()
+        if self._pending is not None:
+            pending_entity, plan, until = self._pending
+            if pending_entity == entity_id and now <= until:
+                self._pending = None
+                self.start(plan)
+                return
+        plan = self.make_plan(entity_id)
+        if isinstance(plan, str):
+            self._pending = None
+            self._notify(f"Calibration not possible: {plan}")
+            return
+        self._pending = (entity_id, plan, now + timedelta(seconds=CAL_CONFIRM_SECONDS))
+        self._notify(
+            self._describe(plan)
+            + f"\n\n**To start, press *Calibrate* on {self._name(entity_id)} again "
+            f"within {CAL_CONFIRM_SECONDS // 60} minutes.**",
+            "WattHound: start calibration?",
+        )
+
+    @callback
+    def start(self, plan: Plan) -> None:
+        self.running = True
+        self._abort = None
+        self._task = self.entry.async_create_background_task(
+            self.hass, self._run(plan), f"{DOMAIN} calibration"
+        )
+
+    @callback
+    def stop(self, reason: str = "stopped by hand") -> None:
+        """Emergency stop: abort the run, which then restores everything."""
+        self._pending = None
+        if self.running and self._abort is None:
+            self._abort = reason
+            if self._waiter is not None and not self._waiter.done():
+                self._waiter.set_result(None)
+
+    async def async_unload(self) -> None:
+        """Integration unloads (options changed, removed): stop and restore."""
+        self.stop("WattHound was reloaded")
+        if self._task is not None and not self._task.done():
+            await self._task
+
+    # ------------------------------------------------------------------
+    # The run
+    # ------------------------------------------------------------------
+
+    async def _run(self, plan: Plan) -> None:
+        snapshot = {e: _snapshot(self.hass.states.get(e)) for e in plan.entities}
+        paused: list[str] = []
+        await self._store.async_save({"entities": snapshot, "automations": plan.automations})
+        self.coordinator.calibrating = set(plan.entities)
+        self._switches = 0
+        self._deadline = dt_util.utcnow() + timedelta(seconds=CAL_TIME_LIMIT)
+        @callback
+        def _ours(data: dict[str, Any]) -> bool:
+            return data.get("entity_id") in plan.entities
+
+        unsub = self.hass.bus.async_listen(
+            EVENT_STATE_CHANGED, self._state_changed, event_filter=_ours
+        )
+        self._notify("Calibration running: " + ", ".join(self._name(e) for e in plan.entities) + ".")
+        reason: str | None = None
+        learned: dict[str, int] = dict.fromkeys(plan.entities, 0)
+        try:
+            for automation in plan.automations:
+                await self._call("automation", "turn_off", automation, "paused for calibration")
+                paused.append(automation)
+            for e in plan.entities:
+                if self.hass.states.get(e).state == STATE_ON:
+                    await self._switch(e, Step("off", measure=False), plan, "switched off first")
+            await self._sleep(self.step_seconds)
+            for e in plan.entities:
+                self.current = e
+                learned[e] = await self._calibrate(e, plan)
+        except _Abort as err:
+            reason = str(err)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("WattHound calibration failed")
+            reason = "an error occurred (see the log)"
+        finally:
+            unsub()
+            self.coordinator.calibrating = set()
+            self.current = None
+            restored = await self._restore(snapshot, paused)
+            if restored:
+                await self._store.async_remove()
+            self.running = False
+            self._expected.clear()
+            self._contexts.clear()
+            self._waiter = None
+        self.coordinator.calibration_done()
+        result = ", ".join(f"{self._name(e)}: {n} measurements" for e, n in learned.items())
+        if reason is None:
+            self._notify(f"Calibration finished. {result}. Everything is back as before.")
+        else:
+            self._notify(
+                f"Calibration stopped: {reason}. {result}. "
+                + ("Everything is back as before." if restored
+                   else "**Not everything could be restored, see the log.**")
+            )
+
+    async def _calibrate(self, entity_id: str, plan: Plan) -> int:
+        """All steps of one light; returns the number of measurements learned."""
+        dimmable = entity_id in plan.dimmable
+        level_now: int | None = None
+        current: float | None = None  # power at level_now, measured in this run
+        learned = 0
+        disturbed = 0
+        for step in plan.steps[entity_id]:
+            before = self.coordinator.read_points()
+            if before is None:
+                raise _Abort("the power sensor has no value")
+            ts = dt_util.utcnow()
+            level_from = level_now
+            await self._switch(entity_id, step, plan, "calibration")
+            await self._sleep(self.coordinator.measure_delay)
+            if step.measure:
+                power = self._measure(entity_id, step, before, ts, dimmable)
+                if power is None:
+                    disturbed += 1
+                    current = None
+                    if disturbed > CAL_MAX_DISTURBED:
+                        raise _Abort("too many measurements were spoilt by other loads")
+                else:
+                    if step.action == "dim":
+                        if current is not None:
+                            current = current - power
+                            learned += self._learn(entity_id, current, "on", ts, step.level)
+                    elif step.action == "on":
+                        current = power
+                        learned += self._learn(entity_id, power, "on", ts, step.level if dimmable else None)
+                    else:
+                        learned += self._learn(entity_id, power, "off", ts, level_from if dimmable else None)
+                        current = None
+            level_now = step.level if step.action != "off" else None
+            await self._sleep(self.step_seconds - self.coordinator.measure_delay + step.wait)
+        return learned
+
+    def _measure(
+        self, entity_id: str, step: Step, before: dict[str, float], ts: datetime, dimmable: bool
+    ) -> float | None:
+        """Power change of one step (positive), None if spoilt by other loads."""
+        after = self.coordinator.read_points()
+        if after is None:
+            raise _Abort("the power sensor has no value")
+        if not self._matches(self.hass.states.get(entity_id), self._expected[entity_id]):
+            raise _Abort(f"{self._name(entity_id)} did not switch as asked")
+        raw = {p: after[p] - v for p, v in before.items() if p in after}
+        kind = "on" if step.action == "on" else "off"  # dimming down: power drops
+        event = SwitchEvent(ts, entity_id, kind)
+        nearby = [e for e in self.coordinator.recent_events() if e.entity_id != entity_id]
+        result = measure_cluster(
+            [event], raw, nearby, self.coordinator.clean_window,
+            self.coordinator.measure_delay, self.coordinator.topology,
+            self.coordinator.location_of,
+        )
+        if result.status != "measured":
+            _LOGGER.debug("Calibration %s %s: %s", entity_id, step.action, result.status)
+            return None
+        value = event.sign * result.equations[0].value
+        if step.action != "dim" and not MIN_VALID_DELTA <= value <= MAX_VALID_DELTA:
+            return None
+        if step.action != "dim":
+            self.coordinator.add_point_votes(entity_id, result)
+        return value
+
+    def _learn(self, entity_id: str, power: float, kind: str, ts: datetime, level: int | None) -> int:
+        if not MIN_VALID_DELTA <= power <= MAX_VALID_DELTA:
+            return 0
+        self.coordinator.learn_calibrated(entity_id, power, kind, ts, None if level is None else level / 100)
+        return 1
+
+    # ------------------------------------------------------------------
+    # Switching (the only service calls of WattHound)
+    # ------------------------------------------------------------------
+
+    async def _switch(self, entity_id: str, step: Step, plan: Plan, why: str) -> None:
+        if not self.enabled(entity_id) or entity_id not in plan.entities:
+            raise _Abort(f"{entity_id} is not enabled for calibration")  # never happens
+        last = self._last_switch.get(entity_id)
+        if last is not None:
+            gap = (dt_util.utcnow() - last).total_seconds()
+            if gap < CAL_MIN_PAUSE:
+                await self._sleep(CAL_MIN_PAUSE - gap)
+        self._switches += 1
+        if self._switches > CAL_MAX_SWITCHES:
+            raise _Abort("too many switch actions")
+        domain = entity_id.split(".", 1)[0]
+        on = step.action in ("on", "dim")
+        data: dict[str, Any] = {}
+        brightness = None
+        if on and domain == "light" and entity_id in plan.dimmable and step.level is not None:
+            data["brightness_pct"] = step.level
+            brightness = round(step.level * 255 / 100)
+            if (self.hass.states.get(entity_id).attributes.get(ATTR_SUPPORTED_FEATURES) or 0) & _TRANSITION:
+                data["transition"] = 0
+        self._expected[entity_id] = (STATE_ON if on else STATE_OFF, brightness)
+        what = f"{'on' if on else 'off'}" + (f" at {step.level} %" if "brightness_pct" in data else "")
+        await self._call(domain, "turn_on" if on else "turn_off", entity_id, f"{what} ({why})", data)
+        self._last_switch[entity_id] = dt_util.utcnow()
+
+    async def _call(
+        self, domain: str, service: str, entity_id: str, why: str, data: dict | None = None
+    ) -> None:
+        context = Context()
+        self._contexts.add(context.id)
+        self.hass.bus.async_fire(
+            "logbook_entry",
+            {"name": "WattHound", "message": why, "domain": DOMAIN, ATTR_ENTITY_ID: entity_id},
+            context=context,
+        )
+        await self.hass.services.async_call(
+            domain, service, {ATTR_ENTITY_ID: entity_id, **(data or {})},
+            blocking=True, context=context,
+        )
+
+    async def _restore(self, snapshot: dict[str, dict], paused: list[str]) -> bool:
+        """Previous state of every light, then the paused automations. Never aborts."""
+        ok = True
+        self._abort = None
+        for entity_id, snap in snapshot.items():
+            try:
+                last = self._last_switch.get(entity_id)
+                if last is not None:
+                    gap = (dt_util.utcnow() - last).total_seconds()
+                    if gap < CAL_MIN_PAUSE:
+                        await self._wait(CAL_MIN_PAUSE - gap)
+                await self._restore_one(entity_id, snap)
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("WattHound could not restore %s", entity_id)
+                ok = False
+        for automation in paused:
+            try:
+                await self._call("automation", "turn_on", automation, "calibration over, back on")
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("WattHound could not switch %s back on", automation)
+                ok = False
+        return ok
+
+    async def _restore_one(self, entity_id: str, snap: dict) -> None:
+        domain = entity_id.split(".", 1)[0]
+        if domain not in DOMAINS:
+            return
+        state = self.hass.states.get(entity_id)
+        if snap["state"] != STATE_ON:
+            if state is not None and state.state == STATE_ON:
+                await self._call(domain, "turn_off", entity_id, "previous state restored")
+            return
+        attrs = snap.get("attributes") or {}
+        data: dict[str, Any] = {}
+        if domain == "light":
+            if "brightness" in attrs:
+                data["brightness"] = attrs["brightness"]
+            colour = _COLOUR_ATTRS.get(attrs.get("color_mode"))
+            if colour and colour in attrs:
+                data[colour] = attrs[colour]
+            if (attrs.get(ATTR_SUPPORTED_FEATURES) or 0) & _TRANSITION:
+                data["transition"] = 0
+        await self._call(domain, "turn_on", entity_id, "previous state restored", data)
+
+    async def async_restore_pending(self) -> None:
+        """After a restart in the middle of a run: restore first thing."""
+        data = await self._store.async_load()
+        if not data:
+            return
+        _LOGGER.warning("WattHound: calibration was interrupted, restoring the previous state")
+        ok = await self._restore(data.get("entities") or {}, data.get("automations") or [])
+        if ok:
+            await self._store.async_remove()
+        self._notify(
+            "A calibration was interrupted by a restart. "
+            + ("The lights and automations were restored." if ok
+               else "**Not everything could be restored, see the log.**")
+        )
+
+    # ------------------------------------------------------------------
+    # Watching the lights of the run
+    # ------------------------------------------------------------------
+
+    @callback
+    def _state_changed(self, event: Event) -> None:
+        if not self.running or self._abort is not None:
+            return
+        entity_id = event.data["entity_id"]
+        new = event.data.get("new_state")
+        if new is None or new.state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            self.stop(f"{self._name(entity_id)} became unavailable")
+            return
+        expected = self._expected.get(entity_id)
+        if expected is None:
+            return
+        ctx = event.context
+        if ctx.id in self._contexts or ctx.parent_id in self._contexts:
+            return  # our own command (or its intermediate states)
+        if not self._matches(new, expected):
+            self.stop(f"{self._name(entity_id)} was operated by someone else")
+
+    @staticmethod
+    def _matches(state: State | None, expected: tuple[str, int | None]) -> bool:
+        if state is None:
+            return False
+        want, brightness = expected
+        if state.state != want:
+            return False
+        actual = state.attributes.get("brightness")
+        if want != STATE_ON or brightness is None or not isinstance(actual, (int, float)):
+            return True
+        return abs(actual - brightness) <= CAL_BRIGHTNESS_TOLERANCE
+
+    # ------------------------------------------------------------------
+    # Helpers
+    # ------------------------------------------------------------------
+
+    async def _sleep(self, seconds: float) -> None:
+        """Wait, but wake up at once on a stop; raises _Abort then."""
+        self._check()
+        await self._wait(seconds, abortable=True)
+        self._check()
+
+    async def _wait(self, seconds: float, abortable: bool = False) -> None:
+        if seconds <= 0:
+            return
+        fut = self.hass.loop.create_future()
+
+        @callback
+        def _done(_now: datetime) -> None:
+            if not fut.done():
+                fut.set_result(None)
+
+        cancel = async_call_later(self.hass, seconds, _done)
+        if abortable:
+            self._waiter = fut
+        try:
+            await fut
+        finally:
+            cancel()
+            if abortable:
+                self._waiter = None
+
+    def _check(self) -> None:
+        if self._abort is not None:
+            raise _Abort(self._abort)
+        if self._deadline is not None and dt_util.utcnow() > self._deadline:
+            raise _Abort("the time limit was reached")
+
+    def _name(self, entity_id: str) -> str:
+        state = self.hass.states.get(entity_id)
+        return state.name if state is not None and state.name else entity_id
+
+    @callback
+    def _notify(self, message: str, title: str = "WattHound: calibration") -> None:
+        persistent_notification.async_create(self.hass, message, title, NOTIFICATION_ID)

@@ -148,6 +148,7 @@ For each tracked device, four sensors (five with several phases or sub-meters) a
 | `sensor.kitchen_on_time` | Hours the light was on in total |
 | `sensor.kitchen_measuring_point` | Diagnostic, only with several phases or sub-meters: the measuring point(s) the light shows up on, e.g. `L1`, `UV OG` or `L1 + L2 + L3` (`unknown` until found). Attributes `seen_by` (share of measurements per point, in %), `points`, `measurements` |
 | `button.kitchen_reset_learned_power` | Forget the learned power, e.g. after changing the bulb. On-time and energy are kept. Can be pressed by automations (`button.press`). |
+| `button.kitchen_calibrate` | Only for lights enabled for [calibration](#calibration): measure the light on purpose |
 
 The device **WattHound** has these as well:
 
@@ -155,6 +156,7 @@ The device **WattHound** has these as well:
 |---|---|
 | `sensor.watthound_unexplained_power` | House power minus the learned power of all devices that are on: what WattHound cannot assign yet (standby, fridge, devices still learning). Attributes `house_power`, `explained_power`. |
 | `button.watthound_learn_from_history` | Learn from the recorder history (see [Learning from history](#learning-from-history)) |
+| `button.watthound_stop_calibration` | Stop a running [calibration](#calibration) at once; everything is restored |
 | `sensor.watthound_accuracy` | Only with the [accuracy check](#accuracy-check): how close WattHound comes to devices that measure themselves, in % |
 
 Attributes of the *Learned Power* sensor:
@@ -213,6 +215,36 @@ Turn on **Check accuracy with devices that measure themselves** (step 3 or *Conf
 - Its attribute `hint` helps with the timing: if WattHound measures clearly less than the devices report, the meter had not caught up yet, so try a longer measure delay. If it measures clearly more, other loads changed at the same time, so try a longer clean window.
 
 The accuracy of these devices tells you how well WattHound works for the others in your home.
+
+---
+
+## Calibration
+
+Some values can only be estimated from everyday use: lights that always switch together in one automation, or dimmable lights that are only ever used at one brightness. Calibration measures them on purpose. It never starts by itself.
+
+**Set up (WattHound → Configure):**
+
+- **Lights for calibration:** only these get a *Calibrate* button. WattHound never switches anything else.
+- **Sync automations to pause:** automations that would switch other lights along (e.g. "hallway follows entrance"). They are turned off during the run and back on afterwards, also when the run is stopped.
+- **Dimmable lights:** *100 % only*, or *all ranges* (about 100, 65, 40 and 15 %).
+
+**Run:**
+
+1. Press *Calibrate* on a light. A notification shows the plan: which lights (the light plus the lights it is synced with, if they are enabled too), how many switch actions, about how long, and which automations are paused.
+2. Press *Calibrate* again within 2 minutes to start.
+3. Each light first goes to 100 % for a 60 s warm-up (LED drivers drift while warming), then is switched on and off alone, with at least 5 s between actions. Dimmable lights with *all ranges* are dimmed down step by step (`transition: 0`), plus a few direct runs at 15 % as a check. With the default timing expect about 2 min per light, 3 min with all ranges; the plan notification shows the exact estimate.
+4. A notification reports the result. Every light is back as before: on/off, brightness and colour.
+
+**Safety:**
+
+- *WattHound Stop calibration* aborts at once.
+- Operating a light of the run by hand (switch, app, other automation) or the light becoming unavailable stops the run. So does the power sensor losing its value.
+- Another device switching during the run only discards that one measurement; after 6 spoilt measurements the run stops.
+- Limits: at most 8 lights, 160 switch actions and 45 minutes per run.
+- Every action shows up in the logbook as *WattHound*.
+- If Home Assistant restarts during a run, the previous state is restored at the next start.
+
+Calibrated measurements count like normal clean ones and go into the brightness ranges.
 
 ---
 

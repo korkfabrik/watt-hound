@@ -25,6 +25,11 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import selector
 
 from .const import (
+    CAL_LEVELS_ALL,
+    CAL_LEVELS_FULL,
+    CONF_CAL_AUTOMATIONS,
+    CONF_CAL_ENTITIES,
+    CONF_CAL_LEVELS,
     CONF_CLEAN_WINDOW,
     CONF_ENERGY_MIN_CONFIDENCE,
     CONF_EXCLUDED_ENTITIES,
@@ -278,6 +283,24 @@ class PowerLearnerOptionsFlow(OptionsFlow):
                     selector.NumberSelectorConfig(
                         min=1, max=365, step=1, unit_of_measurement="d",
                         mode=selector.NumberSelectorMode.BOX,
+                    )
+                ),
+                vol.Optional(
+                    CONF_CAL_ENTITIES, default=current.get(CONF_CAL_ENTITIES, [])
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain=["light", "switch"], multiple=True)
+                ),
+                vol.Optional(
+                    CONF_CAL_AUTOMATIONS, default=current.get(CONF_CAL_AUTOMATIONS, [])
+                ): selector.EntitySelector(
+                    selector.EntitySelectorConfig(domain="automation", multiple=True)
+                ),
+                vol.Required(
+                    CONF_CAL_LEVELS, default=current.get(CONF_CAL_LEVELS, CAL_LEVELS_FULL)
+                ): selector.SelectSelector(
+                    selector.SelectSelectorConfig(
+                        options=[CAL_LEVELS_FULL, CAL_LEVELS_ALL],
+                        translation_key=CONF_CAL_LEVELS,
                     )
                 ),
                 vol.Optional(

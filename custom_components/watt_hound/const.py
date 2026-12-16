@@ -14,6 +14,11 @@ CONF_HISTORY_DAYS = "history_days"
 CONF_VALIDATE_METERED = "validate_metered"
 CONF_ENERGY_MIN_CONFIDENCE = "energy_min_confidence"
 CONF_SUB_METERS = "sub_meters"
+CONF_CAL_ENTITIES = "calibration_entities"
+CONF_CAL_AUTOMATIONS = "calibration_automations"
+CONF_CAL_LEVELS = "calibration_levels"
+CAL_LEVELS_FULL = "full"  # dimmable lights: 100 % only
+CAL_LEVELS_ALL = "all"  # dimmable lights: every brightness range
 CONF_PARENTS = "sub_meter_parents"
 
 # Defaults – tuned for a Shelly 3EM reporting every ~2s
@@ -93,6 +98,20 @@ ESTIMATED_CONFIDENCE = 0.3  # confidence cap for estimated shares
 AGE_FULL_DAYS = 30
 AGE_ZERO_DAYS = 180
 AGE_MIN_FACTOR = 0.5
+
+# Calibration (the only time WattHound switches anything, started by hand)
+CAL_WARMUP = 60  # s at 100 % before the first measurement (LED drivers drift)
+CAL_FULL_MEASUREMENTS = 5  # off/on measurements at 100 % after the warm-up
+CAL_DIM_STEPS = (65, 40, 15)  # % after 100 %, one per lower brightness range
+CAL_CHAIN_RUNS = 2  # dimming chains 100 → 65 → 40 → 15 → off
+CAL_CHECK_RUNS = 2  # direct on/off at the lowest step, as a check
+CAL_MIN_PAUSE = 5.0  # s between two switch actions of one light, at least
+CAL_MAX_ENTITIES = 8  # lights per run
+CAL_MAX_SWITCHES = 160  # switch actions per run
+CAL_TIME_LIMIT = 45 * 60  # s for the whole run
+CAL_MAX_DISTURBED = 6  # measurements spoilt by other loads before giving up
+CAL_CONFIRM_SECONDS = 120  # second press of Calibrate within this time starts
+CAL_BRIGHTNESS_TOLERANCE = 13  # of 255: a light reporting this close is fine
 
 # Accuracy check: learned/reference outside this band hints at the timing
 TIMING_HINT_LOW = 0.85
