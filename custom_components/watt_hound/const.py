@@ -109,7 +109,10 @@ CAL_MIN_PAUSE = 5.0  # s between two switch actions of one light, at least
 CAL_MAX_ENTITIES = 8  # lights per run
 CAL_MAX_SWITCHES = 160  # switch actions per run
 CAL_TIME_LIMIT = 45 * 60  # s for the whole run
-CAL_MAX_DISTURBED = 6  # measurements spoilt by other loads before giving up
+CAL_MAX_DISTURBED = 6  # failed measurements before giving up
+CAL_METER_TIMEOUT = 15.0  # s to wait for the meter to show a switch action
+CAL_SETTLE = 2.0  # s after the meter showed it, for late phases and drivers
+CAL_STEP_ESTIMATE = 8.0  # s per measured step, for the plan's duration
 CAL_CONFIRM_SECONDS = 120  # second press of Calibrate within this time starts
 CAL_BRIGHTNESS_TOLERANCE = 13  # of 255: a light reporting this close is fine
 

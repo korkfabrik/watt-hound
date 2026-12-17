@@ -15,8 +15,11 @@ A run:
   4. Switch every light off, then calibrate one light after the other alone:
      on at 100 % and warm up, off/on measurements at 100 %, for dimmable
      lights optionally a dimming chain 100 → 65 → 40 → 15 % → off and on/off
-     checks at 15 %. Every measurement follows the live rules (clean window,
-     measuring points); measurements spoilt by other loads are dropped.
+     checks at 15 %. After each switch action WattHound waits until the meter
+     shows it (meters report late or only on larger changes), up to
+     CAL_METER_TIMEOUT. Every measurement follows the live rules (clean
+     window, measuring points); failed measurements are dropped and counted
+     by reason, for the notification.
   5. Always, also on abort or error: restore every light's state and switch
      the paused automations back on. Then delete the saved state. If Home
      Assistant stops before that, the saved state is restored on the next
@@ -24,12 +27,13 @@ A run:
 
 Abort: *Stop calibration* on the WattHound device, a light of the run operated
 by anyone else, a light that becomes unavailable or does not react, the meter
-unavailable, the time limit, too many spoilt measurements.
+unavailable, the time limit, too many failed measurements.
 Every switch action is written to the logbook.
 """
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -60,7 +64,10 @@ from .const import (
     CAL_MAX_DISTURBED,
     CAL_MAX_ENTITIES,
     CAL_MAX_SWITCHES,
+    CAL_METER_TIMEOUT,
     CAL_MIN_PAUSE,
+    CAL_SETTLE,
+    CAL_STEP_ESTIMATE,
     CAL_TIME_LIMIT,
     CAL_WARMUP,
     CONF_CAL_AUTOMATIONS,
@@ -165,6 +172,10 @@ class Calibration:
         self._pending: tuple[str, Plan, datetime] | None = None
         self._abort: str | None = None
         self._waiter = None
+        self._meter_wait = False  # wake the waiter on a meter update
+        self._learned: dict[str, int] = {}
+        self._failed: dict[str, Counter] = {}
+        self._disturbers: set[str] = set()
         self._contexts: set[str] = set()
         self._expected: dict[str, tuple[str, int | None]] = {}
         self._last_switch: dict[str, datetime] = {}
@@ -189,7 +200,8 @@ class Calibration:
 
     @property
     def step_seconds(self) -> float:
-        return max(self.coordinator.measure_delay + 2, CAL_MIN_PAUSE)
+        """Expected time per switch action (the meter decides in the end)."""
+        return max(CAL_STEP_ESTIMATE, CAL_MIN_PAUSE)
 
     # ------------------------------------------------------------------
     # Plan and confirmation
@@ -319,9 +331,20 @@ class Calibration:
         unsub = self.hass.bus.async_listen(
             EVENT_STATE_CHANGED, self._state_changed, event_filter=_ours
         )
+        meters = {*self.coordinator.power_sensors, *self.coordinator.sub_meters}
+
+        @callback
+        def _meter(data: dict[str, Any]) -> bool:
+            return data.get("entity_id") in meters
+
+        unsub_meter = self.hass.bus.async_listen(
+            EVENT_STATE_CHANGED, self._meter_changed, event_filter=_meter
+        )
         self._notify("Calibration running: " + ", ".join(self._name(e) for e in plan.entities) + ".")
         reason: str | None = None
-        learned: dict[str, int] = dict.fromkeys(plan.entities, 0)
+        self._learned = dict.fromkeys(plan.entities, 0)
+        self._failed = {e: Counter() for e in plan.entities}
+        self._disturbers = set()
         try:
             for automation in plan.automations:
                 await self._call("automation", "turn_off", automation, "paused for calibration")
@@ -332,7 +355,7 @@ class Calibration:
             await self._sleep(self.step_seconds)
             for e in plan.entities:
                 self.current = e
-                learned[e] = await self._calibrate(e, plan)
+                await self._calibrate(e, plan)
         except _Abort as err:
             reason = str(err)
         except Exception:  # noqa: BLE001
@@ -340,6 +363,7 @@ class Calibration:
             reason = "an error occurred (see the log)"
         finally:
             unsub()
+            unsub_meter()
             self.coordinator.calibrating = set()
             self.current = None
             restored = await self._restore(snapshot, paused)
@@ -349,8 +373,9 @@ class Calibration:
             self._expected.clear()
             self._contexts.clear()
             self._waiter = None
+            self._meter_wait = False
         self.coordinator.calibration_done()
-        result = ", ".join(f"{self._name(e)}: {n} measurements" for e, n in learned.items())
+        result = "; ".join(self._result(e) for e in plan.entities)
         if reason is None:
             self._notify(f"Calibration finished. {result}. Everything is back as before.")
         else:
@@ -360,13 +385,35 @@ class Calibration:
                    else "**Not everything could be restored, see the log.**")
             )
 
-    async def _calibrate(self, entity_id: str, plan: Plan) -> int:
-        """All steps of one light; returns the number of measurements learned."""
+    # Why a measurement failed, as shown in the notification
+    _REASONS = {
+        "no_change": "the meter showed no change within {timeout} s",
+        "dirty": "other devices switched at the same time",
+        "no_value": "its measuring point had no value",
+    }
+
+    def _result(self, entity_id: str) -> str:
+        text = f"{self._name(entity_id)}: {self._learned.get(entity_id, 0)} measurements"
+        failed = self._failed.get(entity_id)
+        if failed:
+            text += f" ({self._failures(failed)})"
+        return text
+
+    def _failures(self, failed: Counter) -> str:
+        parts = []
+        for key, count in failed.most_common():
+            what = self._REASONS[key].format(timeout=round(CAL_METER_TIMEOUT))
+            if key == "dirty" and self._disturbers:
+                what += ": " + ", ".join(sorted(self._disturbers))
+            parts.append(f"{count} failed, {what}")
+        return "; ".join(parts)
+
+    async def _calibrate(self, entity_id: str, plan: Plan) -> None:
+        """All steps of one light; counts learned and failed measurements."""
         dimmable = entity_id in plan.dimmable
         level_now: int | None = None
         current: float | None = None  # power at level_now, measured in this run
-        learned = 0
-        disturbed = 0
+        failed = self._failed[entity_id]
         for step in plan.steps[entity_id]:
             before = self.coordinator.read_points()
             if before is None:
@@ -374,33 +421,65 @@ class Calibration:
             ts = dt_util.utcnow()
             level_from = level_now
             await self._switch(entity_id, step, plan, "calibration")
-            await self._sleep(self.coordinator.measure_delay)
-            if step.measure:
-                power = self._measure(entity_id, step, before, ts, dimmable)
-                if power is None:
-                    disturbed += 1
-                    current = None
-                    if disturbed > CAL_MAX_DISTURBED:
-                        raise _Abort("too many measurements were spoilt by other loads")
-                else:
-                    if step.action == "dim":
-                        if current is not None:
-                            current = current - power
-                            learned += self._learn(entity_id, current, "on", ts, step.level)
-                    elif step.action == "on":
-                        current = power
-                        learned += self._learn(entity_id, power, "on", ts, step.level if dimmable else None)
-                    else:
-                        learned += self._learn(entity_id, power, "off", ts, level_from if dimmable else None)
-                        current = None
+            if not step.measure:
+                await self._sleep(self.coordinator.measure_delay + step.wait)
+                level_now = step.level if step.action != "off" else None
+                continue
+            sign = 1 if step.action == "on" else -1
+            shown = await self._await_meter(entity_id, sign, before)
+            power, why = self._measure(entity_id, step, before, ts, shown)
+            if power is None:
+                failed[why] += 1
+                current = None
+                if sum(failed.values()) > CAL_MAX_DISTURBED:
+                    raise _Abort(f"too many measurements failed ({self._failures(failed)})")
+            elif step.action == "dim":
+                if current is not None:
+                    current = current - power
+                    self._learn(entity_id, current, "on", ts, step.level)
+            elif step.action == "on":
+                current = power
+                self._learn(entity_id, power, "on", ts, step.level if dimmable else None)
+            else:
+                self._learn(entity_id, power, "off", ts, level_from if dimmable else None)
+                current = None
             level_now = step.level if step.action != "off" else None
-            await self._sleep(self.step_seconds - self.coordinator.measure_delay + step.wait)
-        return learned
+            await self._sleep(step.wait)
+
+    def _delta(self, entity_id: str, before: dict[str, float], after: dict[str, float]) -> float:
+        """Change where the light is read: its measuring point(s), else the mains."""
+        points = self.coordinator.location_of(entity_id) or self.coordinator.topology.mains
+        return sum(after[p] - before[p] for p in points if p in after and p in before)
+
+    async def _await_meter(self, entity_id: str, sign: int, before: dict[str, float]) -> bool:
+        """Wait until the meter shows the switch action, then let it settle.
+
+        Meters report late (seconds) or only on larger changes; a fixed delay
+        reads too early. False if nothing showed up within CAL_METER_TIMEOUT.
+        """
+        start = dt_util.utcnow()
+        await self._sleep(1.0)  # the light itself needs a moment
+        while True:
+            after = self.coordinator.read_points()
+            if after is None:
+                raise _Abort("the power sensor has no value")
+            if sign * self._delta(entity_id, before, after) >= MIN_VALID_DELTA:
+                await self._sleep(CAL_SETTLE)  # late phases, driver settling
+                return True
+            left = CAL_METER_TIMEOUT - (dt_util.utcnow() - start).total_seconds()
+            if left <= 0:
+                return False
+            await self._sleep(left, meter=True)
+
+    @callback
+    def _meter_changed(self, _event: Event) -> None:
+        if self._meter_wait and self._waiter is not None and not self._waiter.done():
+            self._waiter.set_result(None)
 
     def _measure(
-        self, entity_id: str, step: Step, before: dict[str, float], ts: datetime, dimmable: bool
-    ) -> float | None:
-        """Power change of one step (positive), None if spoilt by other loads."""
+        self, entity_id: str, step: Step, before: dict[str, float], ts: datetime, shown: bool
+    ) -> tuple[float | None, str]:
+        """Power change of one step (positive), or None and why it failed."""
         after = self.coordinator.read_points()
         if after is None:
             raise _Abort("the power sensor has no value")
@@ -410,26 +489,35 @@ class Calibration:
         kind = "on" if step.action == "on" else "off"  # dimming down: power drops
         event = SwitchEvent(ts, entity_id, kind)
         nearby = [e for e in self.coordinator.recent_events() if e.entity_id != entity_id]
+        # The meter may have taken a while: everything up to now counts
+        window = max(self.coordinator.clean_window, (dt_util.utcnow() - ts).total_seconds())
         result = measure_cluster(
-            [event], raw, nearby, self.coordinator.clean_window,
-            self.coordinator.measure_delay, self.coordinator.topology,
-            self.coordinator.location_of,
+            [event], raw, nearby, window, self.coordinator.measure_delay,
+            self.coordinator.topology, self.coordinator.location_of,
         )
+        if result.status == "dirty":
+            for other in nearby:
+                if abs((other.ts - ts).total_seconds()) <= window:
+                    self._disturbers.add(self._name(other.entity_id))
+            _LOGGER.debug("Calibration %s %s: dirty", entity_id, step.action)
+            return None, "dirty"
         if result.status != "measured":
-            _LOGGER.debug("Calibration %s %s: %s", entity_id, step.action, result.status)
-            return None
+            return None, "no_value"
+        if not shown:
+            _LOGGER.debug("Calibration %s %s: meter showed no change", entity_id, step.action)
+            return None, "no_change"
         value = event.sign * result.equations[0].value
         if step.action != "dim" and not MIN_VALID_DELTA <= value <= MAX_VALID_DELTA:
-            return None
+            return None, "no_change"
         if step.action != "dim":
             self.coordinator.add_point_votes(entity_id, result)
-        return value
+        return value, ""
 
-    def _learn(self, entity_id: str, power: float, kind: str, ts: datetime, level: int | None) -> int:
+    def _learn(self, entity_id: str, power: float, kind: str, ts: datetime, level: int | None) -> None:
         if not MIN_VALID_DELTA <= power <= MAX_VALID_DELTA:
-            return 0
+            return
         self.coordinator.learn_calibrated(entity_id, power, kind, ts, None if level is None else level / 100)
-        return 1
+        self._learned[entity_id] = self._learned.get(entity_id, 0) + 1
 
     # ------------------------------------------------------------------
     # Switching (the only service calls of WattHound)
@@ -572,10 +660,15 @@ class Calibration:
     # Helpers
     # ------------------------------------------------------------------
 
-    async def _sleep(self, seconds: float) -> None:
-        """Wait, but wake up at once on a stop; raises _Abort then."""
+    async def _sleep(self, seconds: float, meter: bool = False) -> None:
+        """Wait, but wake up at once on a stop (raises _Abort then), and with
+        `meter` also on the next meter update."""
         self._check()
-        await self._wait(seconds, abortable=True)
+        self._meter_wait = meter
+        try:
+            await self._wait(seconds, abortable=True)
+        finally:
+            self._meter_wait = False
         self._check()
 
     async def _wait(self, seconds: float, abortable: bool = False) -> None:

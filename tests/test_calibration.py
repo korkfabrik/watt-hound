@@ -6,7 +6,8 @@ from homeassistant.components.persistent_notification.helpers import (
     _async_get_or_create_notifications,
 )
 from homeassistant.const import EVENT_CALL_SERVICE
-from homeassistant.core import Context, HomeAssistant, ServiceCall
+from homeassistant.core import Context, HomeAssistant, ServiceCall, callback
+from homeassistant.helpers.event import async_call_later
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -43,6 +44,8 @@ class FakeHome:
         self.hass = hass
         self.calls: list[ServiceCall] = []
         self.base = 200.0
+        self.lag = 0.0  # s until the meter reports
+        self.frozen = False  # meter stops reporting
         for domain in ("light", "automation"):
             for service in ("turn_on", "turn_off"):
                 hass.services.async_register(domain, service, self._handle)
@@ -76,8 +79,18 @@ class FakeHome:
         return WATTS.get(entity_id, 0.0) * factor
 
     def update_meter(self) -> None:
+        if self.frozen:
+            return
         total = self.base + sum(self.power(e) for e in WATTS)
-        self.hass.states.async_set(METER, str(round(total, 1)), W)
+        if not self.lag:
+            self.hass.states.async_set(METER, str(round(total, 1)), W)
+            return
+
+        @callback
+        def _report(_now) -> None:
+            self.hass.states.async_set(METER, str(round(total, 1)), W)
+
+        async_call_later(self.hass, self.lag, _report)
 
 
 async def _setup(hass, hass_storage, config=CAL_CONFIG, partners=True):
@@ -224,6 +237,43 @@ async def test_meter_unavailable_stops(hass: HomeAssistant, hass_storage, freeze
     await _run(hass, freezer, cal)
     assert "the power sensor has no value" in _message(hass)
     assert hass.states.get(WARDROBE).state == "off"
+
+
+async def test_late_meter(hass: HomeAssistant, hass_storage, freezer) -> None:
+    """A meter that reports 6 s late: WattHound waits for it."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    home.lag = 6.0
+    cal = _calibration(hass, entry)
+    await _press(hass, "button.wardrobe_calibrate")
+    await _press(hass, "button.wardrobe_calibrate")
+    await _run(hass, freezer, cal)
+
+    assert "Calibration finished" in _message(hass)
+    assert "Wardrobe: 5 measurements" in _message(hass)
+    assert hass.states.get("sensor.wardrobe_learned_power").state == "20.0"
+    freezer.tick(timedelta(seconds=10))  # last meter report
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+
+
+async def test_meter_shows_nothing(hass: HomeAssistant, hass_storage, freezer) -> None:
+    """The meter stops following: the count so far and the reason are reported."""
+    home, entry = await _setup(
+        hass, hass_storage, {**CAL_CONFIG, CONF_CAL_LEVELS: CAL_LEVELS_ALL}, partners=False
+    )
+    cal = _calibration(hass, entry)
+    await _press(hass, "button.hall_calibrate")
+    await _press(hass, "button.hall_calibrate")
+    learned = lambda: cal._learned.get(HALL, 0) >= 2  # noqa: E731
+    await _run(hass, freezer, cal, until=learned)
+    home.frozen = True
+    await _run(hass, freezer, cal)
+
+    message = _message(hass)
+    assert "Calibration stopped: too many measurements failed" in message
+    assert "the meter showed no change within 15 s" in message
+    assert "Hall: 2 measurements" in message
+    assert hass.states.get(HALL).state == "on"  # restored
 
 
 async def test_restore_after_restart(hass: HomeAssistant, hass_storage) -> None:

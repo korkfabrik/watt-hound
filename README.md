@@ -232,14 +232,14 @@ Some values can only be estimated from everyday use: lights that always switch t
 
 1. Press *Calibrate* on a light. A notification shows the plan: which lights (the light plus the lights it is synced with, if they are enabled too), how many switch actions, about how long, and which automations are paused.
 2. Press *Calibrate* again within 2 minutes to start.
-3. Each light first goes to 100 % for a 60 s warm-up (LED drivers drift while warming), then is switched on and off alone, with at least 5 s between actions. Dimmable lights with *all ranges* are dimmed down step by step (`transition: 0`), plus a few direct runs at 15 % as a check. With the default timing expect about 2 min per light, 3 min with all ranges; the plan notification shows the exact estimate.
+3. Each light first goes to 100 % for a 60 s warm-up (LED drivers drift while warming), then is switched on and off alone, with at least 5 s between actions. After each action WattHound waits until the meter shows the change (many meters report a few seconds late), at most 15 s. Dimmable lights with *all ranges* are dimmed down step by step (`transition: 0`), plus a few direct runs at 15 % as a check. Expect about 2 min per light, 4 min with all ranges, longer with a slow meter; the plan notification shows the estimate.
 4. A notification reports the result. Every light is back as before: on/off, brightness and colour.
 
 **Safety:**
 
 - *WattHound Stop calibration* aborts at once.
 - Operating a light of the run by hand (switch, app, other automation) or the light becoming unavailable stops the run. So does the power sensor losing its value.
-- Another device switching during the run only discards that one measurement; after 6 spoilt measurements the run stops.
+- Another device switching during the run, or a step the meter does not show within 15 s, only discards that one measurement; after 7 failed measurements of a light the run stops. The notification says how many measurements were learned and why the others failed.
 - Limits: at most 8 lights, 160 switch actions and 45 minutes per run.
 - Every action shows up in the logbook as *WattHound*.
 - If Home Assistant restarts during a run, the previous state is restored at the next start.

@@ -39,6 +39,10 @@
 - Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
 - Learning from history uses the same rules
 
+## Done in 0.8.1
+- Calibration waits for the meter after each switch action (up to 15 s) instead of a fixed delay: meters like the Shelly 3EM sometimes report 5–6 s late
+- The notification counts learned measurements also when a run stops, and says why measurements failed (no change on the meter, other devices switching, with their names)
+
 ## Done in 0.8.0
 - Calibration: button per enabled light (opt-in list in the options), started by pressing twice within 2 minutes after the plan notification; synced partners are calibrated in the same run
 - Always starts at 100 % with 60 s warm-up; dimmable lights optionally in all ranges (dimming chain 100/65/40/15 % plus on/off checks at 15 %), `transition: 0`
