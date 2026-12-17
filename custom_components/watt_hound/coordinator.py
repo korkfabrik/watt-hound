@@ -662,10 +662,11 @@ class PowerLearnerCoordinator:
         return [p for p in topo.mains if p in phases] or None
 
     def point_name(self, point: str) -> str:
-        """L1, L2, … for phases, else the sensor's name."""
-        mains = self.power_sensors
-        if point in mains and len(mains) > 1:
-            return f"L{mains.index(point) + 1}"
+        """The sensor's name, as the user named it: no made-up L1, L2, ...
+
+        Which phase a sensor is (A/B/C, L1/L2/L3, 1/2/3) is not known to
+        WattHound; the order of the sensors in the options says nothing.
+        """
         state = self.hass.states.get(point)
         return state.name if state is not None and state.name else point
 

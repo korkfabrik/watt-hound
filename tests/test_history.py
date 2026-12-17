@@ -209,6 +209,6 @@ async def test_history_learns_measuring_points(hass: HomeAssistant, freezer) -> 
     await hass.async_block_till_done()
 
     assert float(hass.states.get("sensor.heater_learned_power").state) == 3000.0
-    assert hass.states.get("sensor.heater_learned_power").attributes["phase"] == "L1+L2+L3"
+    assert hass.states.get("sensor.heater_learned_power").attributes["phase"] == "phase a power + phase b power + phase c power"
     assert hass.states.get("sensor.kitchen_measuring_point").state == "uv og power"
     assert float(hass.states.get(LEARNED).state) == 60.0

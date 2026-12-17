@@ -26,8 +26,8 @@ Devices that switch in the **same moment** are different: see [Synced lights](#s
 
 With one power sensor per phase (e.g. a Shelly 3EM), WattHound adds them up and reads the change per phase:
 
-- Each device learns which phase it is on (attribute `phase`: L1, L2, L3).
-- Loads on several phases (heater, cooker, heat pump) are recognised as such: their power is the sum over the phases (`phase`: L1+L2+L3), not just the strongest phase.
+- Each device learns which phase it is on (attribute `phase`: the name of the phase's power sensor, e.g. `3EM channel A power`).
+- Loads on several phases (heater, cooker, heat pump) are recognised as such: their power is the sum over the phases (`phase` lists all of them), not just the strongest phase.
 - Once both phases are known, two devices on **different phases** may switch at the same time: both measurements count.
 - Loads that change on other phases at the same moment (fridge, pump) do not disturb the measurement.
 
@@ -146,7 +146,7 @@ For each tracked device, four sensors (five with several phases or sub-meters) a
 | `sensor.kitchen_estimated_power` | Learned power while the light is on (at its current brightness for dimmable lights), `0` while it is off |
 | `sensor.kitchen_estimated_energy` | Energy in kWh at the learned power. **Add this one to the Energy Dashboard.** |
 | `sensor.kitchen_on_time` | Hours the light was on in total |
-| `sensor.kitchen_measuring_point` | Diagnostic, only with several phases or sub-meters: the measuring point(s) the light shows up on, e.g. `L1`, `UV OG` or `L1 + L2 + L3` (`unknown` until found). Attributes `seen_by` (share of measurements per point, in %), `points`, `measurements` |
+| `sensor.kitchen_measuring_point` | Diagnostic, only with several phases or sub-meters: the measuring point(s) the light shows up on, by the name of the power sensor, e.g. `3EM channel A power` or `UV OG` (`unknown` until found). Attributes `seen_by` (share of measurements per point, in %), `points`, `measurements` |
 | `button.kitchen_reset_learned_power` | Forget the learned power, e.g. after changing the bulb. On-time and energy are kept. Can be pressed by automations (`button.press`). |
 | `button.kitchen_calibrate` | Only for lights enabled for [calibration](#calibration): measure the light on purpose |
 
@@ -170,7 +170,7 @@ Attributes of the *Learned Power* sensor:
 - `off_delta_avg` – average measured delta on turn-off
 - `dirty_count` – number of discarded dirty measurements
 - `last_clean_measurement` – timestamp of last good sample
-- `phase`, `phase_sensor` – phase the device is on (only with one power sensor per phase; `null` until known). Multi-phase loads read `L1+L2+L3` and have no `phase_sensor`
+- `phase`, `phase_sensor` – phase the device is on, by sensor name and entity id (only with one power sensor per phase; `null` until known). Multi-phase loads list all their phases and have no `phase_sensor`
 - `measuring_point` – the measuring point(s) the device is read from (only with several phases or sub-meters)
 - `power_by_brightness` – power per brightness range (dimmable lights only)
 

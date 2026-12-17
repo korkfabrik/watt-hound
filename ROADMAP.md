@@ -41,6 +41,7 @@
 
 ## Done in 0.8.1
 - Calibration waits for the meter after each switch action (up to 15 s) instead of a fixed delay: meters like the Shelly 3EM sometimes report 5–6 s late
+- Measuring points and phases are shown by the power sensor's name instead of a made-up L1/L2/L3 (WattHound cannot know which phase a sensor is)
 - The notification counts learned measurements also when a run stops, and says why measurements failed (no change on the meter, other devices switching, with their names)
 
 ## Done in 0.8.0

@@ -454,9 +454,9 @@ async def test_phase_detection_and_parallel_switching(hass: HomeAssistant, freez
     await _switch_phases(hass, {"light.kitchen": "off"}, (200, 100, 50), freezer)
     await _switch_phases(hass, {"light.hall": "on"}, (200, 140, 50), freezer)
     await _switch_phases(hass, {"light.hall": "off"}, (200, 100, 57), freezer)
-    assert hass.states.get(kitchen).attributes["phase"] == "L1"
+    assert hass.states.get(kitchen).attributes["phase"] == "phase a power"
     assert hass.states.get(kitchen).attributes["phase_sensor"] == PHASES[0]
-    assert hass.states.get(hall).attributes["phase"] == "L2"
+    assert hass.states.get(hall).attributes["phase"] == "phase b power"
 
     # Both at the same time: different phases, so both measurements count
     await _switch_phases(

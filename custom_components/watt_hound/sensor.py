@@ -308,9 +308,9 @@ class PowerLearnerSensor(_WattHoundSensor):
         return {ATTR_POWER_BY_BRIGHTNESS: by_level} if by_level else {}
 
     def _phase_attributes(self) -> dict[str, Any]:
-        """Phase (L1, L2, ...) with one power sensor per phase, else nothing.
+        """Phase sensor(s) by name, with one power sensor per phase, else nothing.
 
-        A multi-phase load reads "L1+L2+L3" and has no single phase sensor.
+        A multi-phase load lists all its phases and has no single phase sensor.
         """
         coordinator = self._coordinator
         attrs: dict[str, Any] = {}
@@ -324,7 +324,7 @@ class PowerLearnerSensor(_WattHoundSensor):
             return attrs
         phases = coordinator.phases_of(self._tracked_entity_id) or []
         return {
-            ATTR_PHASE: "+".join(coordinator.point_name(p) for p in phases) or None,
+            ATTR_PHASE: " + ".join(coordinator.point_name(p) for p in phases) or None,
             ATTR_PHASE_SENSOR: phases[0] if len(phases) == 1 else None,
             **attrs,
         }

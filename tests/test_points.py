@@ -75,9 +75,9 @@ async def test_multi_phase_load_is_summed(hass: HomeAssistant, freezer) -> None:
     await _toggle(hass, freezer, "switch.heater", {L1: 1000, L2: 1001, L3: 999})
     state = hass.states.get("sensor.heater_learned_power")
     assert float(state.state) == 3000.0
-    assert state.attributes["phase"] == "L1+L2+L3"
+    assert state.attributes["phase"] == "phase a power + phase b power + phase c power"
     assert state.attributes["phase_sensor"] is None
-    assert hass.states.get("sensor.heater_measuring_point").state == "L1 + L2 + L3"
+    assert hass.states.get("sensor.heater_measuring_point").state == "phase a power + phase b power + phase c power"
 
 
 async def test_sub_meter_is_the_deeper_point(hass: HomeAssistant, freezer) -> None:
@@ -86,10 +86,10 @@ async def test_sub_meter_is_the_deeper_point(hass: HomeAssistant, freezer) -> No
     await _toggle(hass, freezer, "light.kitchen", {L1: 60, UV_OG: 60})
     point = hass.states.get("sensor.kitchen_measuring_point")
     assert point.state == "UV OG"
-    assert point.attributes["seen_by"] == {"L1": 100, "L2": 0, "L3": 0, "UV OG": 100}
+    assert point.attributes["seen_by"] == {"phase a power": 100, "phase b power": 0, "phase c power": 0, "UV OG": 100}
     assert point.attributes["measurements"] == 4
     assert er.async_get(hass).async_get(point.entity_id).entity_category == "diagnostic"
-    assert _attrs(hass, "kitchen")["phase"] == "L1"  # UV OG hangs off L1
+    assert _attrs(hass, "kitchen")["phase"] == "phase a power"  # UV OG hangs off L1
     assert _attrs(hass, "kitchen")["measuring_point"] == "UV OG"
 
     # Now L1 also gets +9 W from something else: UV OG still reads 60 W
