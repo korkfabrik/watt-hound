@@ -41,6 +41,7 @@
 
 ## Done in 0.8.2
 - Options: input boxes instead of sliders (seconds, samples, confidence), so nothing moves by accident
+- What to track: lights and switches only from selected integrations (keeps AdGuard & co. out), entities picked by hand, and "only the picked ones" to start small
 
 ## Done in 0.8.1
 - Calibration waits for the meter after each switch action (up to 15 s) instead of a fixed delay: meters like the Shelly 3EM sometimes report 5–6 s late

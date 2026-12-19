@@ -4,13 +4,16 @@ Config flow for WattHound.
 Step 1 – user:     pick the power sensor(s): one for the whole house, or one
                    per phase (e.g. the three of a Shelly 3EM), which are added up
 Step 2 – timing:   measure_delay, clean_window, min_samples, max_samples
-Step 3 – tracking: track lights, track switches, excluded entities
+Step 3 – tracking: lights and switches (optionally only from some
+                   integrations), entities picked by hand (optionally only
+                   those), excluded entities
 
 Options: everything above, plus sub-meters (measuring points below the house
 meter) and, in a second step, the meter each sub-meter hangs off.
 """
 from __future__ import annotations
 
+from collections import Counter
 from typing import Any
 
 import probatio as vol
@@ -22,7 +25,8 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.helpers import selector
+from homeassistant.helpers import entity_registry as er, selector
+from homeassistant.loader import Integration, async_get_integrations
 
 from .const import (
     CAL_LEVELS_ALL,
@@ -34,6 +38,10 @@ from .const import (
     CONF_ENERGY_MIN_CONFIDENCE,
     CONF_EXCLUDED_ENTITIES,
     CONF_HISTORY_DAYS,
+    CONF_INCLUDED_ENTITIES,
+    CONF_LIGHT_INTEGRATIONS,
+    CONF_ONLY_INCLUDED,
+    CONF_SWITCH_INTEGRATIONS,
     CONF_MAX_SAMPLES,
     CONF_MEASURE_DELAY,
     CONF_MIN_SAMPLES,
@@ -95,10 +103,51 @@ def _timing_schema(cur: dict[str, Any]) -> dict:
     }
 
 
-def _tracking_schema(cur: dict[str, Any]) -> dict:
-    return {
+async def _integration_options(
+    hass: HomeAssistant, domain: str, selected: list[str]
+) -> list[selector.SelectOptionDict]:
+    """Integrations that have lights/switches here, e.g. "Shelly (12)"."""
+    counts = Counter(
+        e.platform for e in er.async_get(hass).entities.values()
+        if e.domain == domain and e.entity_category is None and e.disabled_by is None
+    )
+    for platform in selected:
+        counts.setdefault(platform, 0)
+    integrations = await async_get_integrations(hass, list(counts))
+    options = []
+    for platform, n in counts.items():
+        integration = integrations.get(platform)
+        name = integration.name if isinstance(integration, Integration) else platform
+        options.append(selector.SelectOptionDict(value=platform, label=f"{name} ({n})"))
+    return sorted(options, key=lambda o: o["label"].lower())
+
+
+async def _tracking_schema(hass: HomeAssistant, cur: dict[str, Any]) -> dict:
+    schema: dict = {
         vol.Required(CONF_TRACK_LIGHTS, default=cur.get(CONF_TRACK_LIGHTS, True)): bool,
-        vol.Required(CONF_TRACK_SWITCHES, default=cur.get(CONF_TRACK_SWITCHES, True)): bool,
+    }
+    for domain, track, key in (
+        ("light", None, CONF_LIGHT_INTEGRATIONS),
+        ("switch", CONF_TRACK_SWITCHES, CONF_SWITCH_INTEGRATIONS),
+    ):
+        if track is not None:
+            schema[vol.Required(track, default=cur.get(track, True))] = bool
+        selected = list(cur.get(key) or [])
+        options = await _integration_options(hass, domain, selected)
+        if options:
+            schema[vol.Optional(key, default=selected)] = selector.SelectSelector(
+                selector.SelectSelectorConfig(
+                    options=options, multiple=True,
+                    mode=selector.SelectSelectorMode.DROPDOWN,
+                )
+            )
+    schema.update({
+        vol.Optional(
+            CONF_INCLUDED_ENTITIES, default=cur.get(CONF_INCLUDED_ENTITIES, [])
+        ): selector.EntitySelector(
+            selector.EntitySelectorConfig(domain=["light", "switch"], multiple=True)
+        ),
+        vol.Required(CONF_ONLY_INCLUDED, default=cur.get(CONF_ONLY_INCLUDED, False)): bool,
         vol.Required(
             CONF_VALIDATE_METERED, default=cur.get(CONF_VALIDATE_METERED, False)
         ): bool,
@@ -107,7 +156,8 @@ def _tracking_schema(cur: dict[str, Any]) -> dict:
         ): selector.EntitySelector(
             selector.EntitySelectorConfig(domain=["light", "switch"], multiple=True)
         ),
-    }
+    })
+    return schema
 
 
 def _normalise(user_input: dict[str, Any]) -> dict[str, Any]:
@@ -237,7 +287,7 @@ class PowerLearnerConfigFlow(ConfigFlow, domain=DOMAIN):
             return self.async_create_entry(title=f"WattHound ({title})", data=self._data)
 
         return self.async_show_form(
-            step_id="tracking", data_schema=vol.Schema(_tracking_schema({}))
+            step_id="tracking", data_schema=vol.Schema(await _tracking_schema(self.hass, {}))
         )
 
     @staticmethod
@@ -275,7 +325,7 @@ class PowerLearnerOptionsFlow(OptionsFlow):
             {
                 **_power_schema(power_sensors(current)),
                 **_timing_schema(current),
-                **_tracking_schema(current),
+                **(await _tracking_schema(self.hass, current)),
                 vol.Required(
                     CONF_HISTORY_DAYS,
                     default=current.get(CONF_HISTORY_DAYS, DEFAULT_HISTORY_DAYS),

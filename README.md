@@ -130,7 +130,14 @@ Select the sensor with your total house consumption, or one power sensor per pha
 | Max samples | 30 | Rolling window size |
 
 **Step 3 – Tracking**
-Choose to track lights, switches, or both. Devices with their own power sensor are skipped automatically, unless you turn on the [accuracy check](#accuracy-check); exclude others you do not want.
+Choose to track lights, switches, or both. Devices with their own power sensor are skipped automatically, unless you turn on the [accuracy check](#accuracy-check); config and diagnostic switches (child lock, status LED, ...), hidden and disabled entities and groups too.
+
+| Option | What it does |
+|---|---|
+| Lights / switches only from these integrations | e.g. switches only from Shelly and ZHA, so service switches (AdGuard, Pi-hole, ...) stay out, also future ones. Empty: every integration |
+| Always track these lights and switches | Picked by hand, tracked whatever the filters say |
+| Track only the entities picked above | Start small with a few lights; nothing else is tracked. Learned values of the others are kept and come back when you turn it off |
+| Excluded entities | Never tracked. Deleting a WattHound device adds its light/switch here |
 
 Settings can be changed later via the integration's **Configure** button, including the power sensors: you can switch from a total sensor to one sensor per phase without losing learned values. *Configure* also has the **History lookback** for learning from history.
 

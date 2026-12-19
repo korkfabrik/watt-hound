@@ -25,10 +25,18 @@
           "track_lights": "Licht-Entitäten erfassen",
           "track_switches": "Schalter-Entitäten erfassen",
           "excluded_entities": "Ausgeschlossene Entitäten",
-          "validate_metered": "Genauigkeit mit selbst messenden Geräten prüfen"
+          "validate_metered": "Genauigkeit mit selbst messenden Geräten prüfen",
+          "light_integrations": "Lichter nur aus diesen Integrationen",
+          "switch_integrations": "Schalter nur aus diesen Integrationen",
+          "included_entities": "Diese Lichter und Schalter immer verfolgen",
+          "only_included": "Nur die oben gewählten Entitäten verfolgen"
         },
         "data_description": {
-          "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Accuracy*)."
+          "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Accuracy*).",
+          "light_integrations": "Leer: Lichter aller Integrationen.",
+          "switch_integrations": "Leer: Schalter aller Integrationen. Wähle nur Integrationen, die echte Verbraucher schalten (Shelly, ZHA, …), keine Dienste wie AdGuard oder Pi-hole.",
+          "included_entities": "Werden unabhängig von den Filtern oben verfolgt, z. B. ein einzelner Schalter aus einer nicht gewählten Integration.",
+          "only_included": "Klein anfangen: WattHound verfolgt nur die oben gewählten Entitäten, sonst nichts. Gelernte Werte der anderen bleiben erhalten und sind wieder da, wenn du das ausschaltest."
         }
       }
     },
@@ -63,7 +71,11 @@
           "sub_meters": "Unterzähler (Messpunkte)",
           "calibration_entities": "Lichter und Schalter, die kalibriert werden dürfen",
           "calibration_automations": "Automationen, die während der Kalibrierung pausieren",
-          "calibration_levels": "Dimmbare Lichter kalibrieren mit"
+          "calibration_levels": "Dimmbare Lichter kalibrieren mit",
+          "light_integrations": "Lichter nur aus diesen Integrationen",
+          "switch_integrations": "Schalter nur aus diesen Integrationen",
+          "included_entities": "Diese Lichter und Schalter immer verfolgen",
+          "only_included": "Nur die oben gewählten Entitäten verfolgen"
         },
         "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten. Du kannst zwischen einem Gesamtsensor und einem Sensor pro Phase wechseln.",
         "data_description": {
@@ -73,7 +85,11 @@
           "sub_meters": "Leistungssensoren, die einen Teil des Hauses messen: eine Unterverteilung, einen Stromkreis, ein Stockwerk (z. B. ein Shelly Pro 3EM in der Verteilung im OG). Lichter dahinter werden dort gemessen, mit weniger Rauschen. Nicht für einzelne Geräte: die haben ihren eigenen Leistungssensor.",
           "calibration_entities": "Nur diese schaltet WattHound jemals, und nur, wenn du eine Kalibrierung mit *Calibrate* an ihrem Gerät startest. Lass alles weg, was nicht ausgehen darf (Kühlschrank, Gefriertruhe, Pumpen, Heizung).",
           "calibration_automations": "Sync-Automationen, die Lichter zusammen schalten (z. B. Eingang → Garderobe). Sie werden während einer Kalibrierung pausiert und danach wieder eingeschaltet, wenn sie vorher an waren.",
-          "calibration_levels": "Nur 100 % (schnell) oder zusätzlich 65, 40 und 15 % (etwa 5 Minuten pro Licht, jeder Helligkeitsbereich bekommt eigene Werte)."
+          "calibration_levels": "Nur 100 % (schnell) oder zusätzlich 65, 40 und 15 % (etwa 5 Minuten pro Licht, jeder Helligkeitsbereich bekommt eigene Werte).",
+          "light_integrations": "Leer: Lichter aller Integrationen.",
+          "switch_integrations": "Leer: Schalter aller Integrationen. Wähle nur Integrationen, die echte Verbraucher schalten (Shelly, ZHA, …), keine Dienste wie AdGuard oder Pi-hole.",
+          "included_entities": "Werden unabhängig von den Filtern oben verfolgt, z. B. ein einzelner Schalter aus einer nicht gewählten Integration.",
+          "only_included": "Klein anfangen: WattHound verfolgt nur die oben gewählten Entitäten, sonst nichts. Gelernte Werte der anderen bleiben erhalten und sind wieder da, wenn du das ausschaltest."
         }
       },
       "parents": {

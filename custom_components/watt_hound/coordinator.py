@@ -42,6 +42,10 @@ from .const import (
     CONF_CLEAN_WINDOW,
     CONF_ENERGY_MIN_CONFIDENCE,
     CONF_EXCLUDED_ENTITIES,
+    CONF_INCLUDED_ENTITIES,
+    CONF_LIGHT_INTEGRATIONS,
+    CONF_ONLY_INCLUDED,
+    CONF_SWITCH_INTEGRATIONS,
     CONF_MAX_SAMPLES,
     CONF_MEASURE_DELAY,
     CONF_MIN_SAMPLES,
@@ -264,21 +268,43 @@ class PowerLearnerCoordinator:
         return set(self._config.get(CONF_EXCLUDED_ENTITIES) or [])
 
     @property
+    def included_entities(self) -> set[str]:
+        return {
+            e for e in self._config.get(CONF_INCLUDED_ENTITIES) or []
+            if e.split(".", 1)[0] in ("light", "switch")
+        }
+
+    @property
+    def only_included(self) -> bool:
+        return bool(self._config.get(CONF_ONLY_INCLUDED, False))
+
+    def _domain_enabled(self, domain: str) -> bool:
+        """Lights/switches tracked by the filters (not only by hand)."""
+        if self.only_included:
+            return False
+        key = CONF_TRACK_LIGHTS if domain == "light" else CONF_TRACK_SWITCHES
+        return domain in ("light", "switch") and bool(self._config.get(key, True))
+
+    def allowed_integrations(self, domain: str) -> set[str]:
+        """Integrations whose lights/switches are tracked; empty: all."""
+        key = CONF_LIGHT_INTEGRATIONS if domain == "light" else CONF_SWITCH_INTEGRATIONS
+        return set(self._config.get(key) or [])
+
+    @property
     def tracked_domains(self) -> tuple[str, ...]:
-        domains: list[str] = []
-        if self._config.get(CONF_TRACK_LIGHTS, True):
-            domains.append("light")
-        if self._config.get(CONF_TRACK_SWITCHES, True):
-            domains.append("switch")
-        return tuple(domains)
+        """Domains that can hold tracked entities (filters or picked by hand)."""
+        included = {e.split(".", 1)[0] for e in self.included_entities}
+        return tuple(d for d in ("light", "switch") if self._domain_enabled(d) or d in included)
 
     def is_tracked(self, entity_id: str, state: State | None = None) -> bool:
         """True if WattHound should learn power for this entity.
 
-        Skipped: other domains, user exclusions, config/diagnostic entities
-        (child lock, LED indicator, ...), hidden or disabled entities (e.g. a
-        switch wrapped by "Change device type"), entities whose device has its
-        own power sensor, and groups, which always switch together with their
+        Picked by hand (included), or by the filters: the domain is on and,
+        if integrations are selected, the entity comes from one of them.
+        Always skipped: user exclusions, config/diagnostic entities (child
+        lock, LED indicator, ...), hidden or disabled entities (e.g. a switch
+        wrapped by "Change device type"), entities whose device has its own
+        power sensor, and groups, which always switch together with their
         members.
         """
         if not self.is_tracked_by_registry(entity_id):
@@ -289,12 +315,17 @@ class PowerLearnerCoordinator:
 
     def is_tracked_by_registry(self, entity_id: str) -> bool:
         """The part of is_tracked() that does not need the entity's state."""
-        if (
-            entity_id.split(".", 1)[0] not in self.tracked_domains
-            or entity_id in self.excluded_entities
-        ):
+        domain = entity_id.split(".", 1)[0]
+        if domain not in ("light", "switch") or entity_id in self.excluded_entities:
+            return False
+        included = entity_id in self.included_entities
+        if not included and not self._domain_enabled(domain):
             return False
         entry = self._ent_reg.async_get(entity_id)
+        if not included:
+            allowed = self.allowed_integrations(domain)
+            if allowed and (entry is None or entry.platform not in allowed):
+                return False
         if entry is None:
             return True
         if (
@@ -338,7 +369,7 @@ class PowerLearnerCoordinator:
 
         if not self.tracked_domains:
             _LOGGER.warning(
-                "WattHound: no domains to track (lights and switches both disabled)"
+                "WattHound: nothing to track (lights and switches off, nothing picked by hand)"
             )
             return
 

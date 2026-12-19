@@ -25,10 +25,18 @@
           "track_lights": "Track light entities",
           "track_switches": "Track switch entities",
           "excluded_entities": "Excluded entities",
-          "validate_metered": "Check accuracy with devices that measure themselves"
+          "validate_metered": "Check accuracy with devices that measure themselves",
+          "light_integrations": "Lights only from these integrations",
+          "switch_integrations": "Switches only from these integrations",
+          "included_entities": "Always track these lights and switches",
+          "only_included": "Track only the entities picked above"
         },
         "data_description": {
-          "validate_metered": "Also learns lights and switches whose device has its own power sensor (Shelly Plug, 1PM, ...) and compares the result with that sensor. Shows how accurate WattHound is in your home (sensor *Accuracy*)."
+          "validate_metered": "Also learns lights and switches whose device has its own power sensor (Shelly Plug, 1PM, ...) and compares the result with that sensor. Shows how accurate WattHound is in your home (sensor *Accuracy*).",
+          "light_integrations": "Empty: lights of every integration.",
+          "switch_integrations": "Empty: switches of every integration. Pick only integrations that switch real loads (Shelly, ZHA, ...), not services like AdGuard or Pi-hole.",
+          "included_entities": "Tracked whatever the filters above say, e.g. a single switch of an integration you did not pick.",
+          "only_included": "Start small: WattHound tracks only the entities picked above and nothing else. Learned values of the others are kept and come back when you turn this off."
         }
       }
     },
@@ -63,7 +71,11 @@
           "sub_meters": "Sub-meters (measuring points)",
           "calibration_entities": "Lights and switches that may be calibrated",
           "calibration_automations": "Automations to pause during calibration",
-          "calibration_levels": "Calibrate dimmable lights at"
+          "calibration_levels": "Calibrate dimmable lights at",
+          "light_integrations": "Lights only from these integrations",
+          "switch_integrations": "Switches only from these integrations",
+          "included_entities": "Always track these lights and switches",
+          "only_included": "Track only the entities picked above"
         },
         "description": "Changes take effect immediately; learned values are kept. You can switch between one total sensor and one sensor per phase.",
         "data_description": {
@@ -73,7 +85,11 @@
           "sub_meters": "Power sensors that measure part of the house: a sub-distribution, one circuit, one floor (e.g. a Shelly Pro 3EM in the upstairs panel). Lights behind them are measured there, with less noise. Not for single devices: those have their own power sensor.",
           "calibration_entities": "Only these are ever switched by WattHound, and only when you start a calibration with *Calibrate* on their device. Leave out anything that must not be switched off (fridge, freezer, pumps, heating).",
           "calibration_automations": "Sync automations that switch lights together (e.g. entrance → wardrobe). They are paused during a calibration and switched back on afterwards, if they were on before.",
-          "calibration_levels": "100 % only (quick), or also 65, 40 and 15 % (about 5 minutes per light, every brightness range gets its own values)."
+          "calibration_levels": "100 % only (quick), or also 65, 40 and 15 % (about 5 minutes per light, every brightness range gets its own values).",
+          "light_integrations": "Empty: lights of every integration.",
+          "switch_integrations": "Empty: switches of every integration. Pick only integrations that switch real loads (Shelly, ZHA, ...), not services like AdGuard or Pi-hole.",
+          "included_entities": "Tracked whatever the filters above say, e.g. a single switch of an integration you did not pick.",
+          "only_included": "Start small: WattHound tracks only the entities picked above and nothing else. Learned values of the others are kept and come back when you turn this off."
         }
       },
       "parents": {
