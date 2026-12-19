@@ -67,7 +67,7 @@ def _timing_schema(cur: dict[str, Any]) -> dict:
         ): selector.NumberSelector(
             selector.NumberSelectorConfig(
                 min=1, max=30, step=0.5, unit_of_measurement="s",
-                mode=selector.NumberSelectorMode.SLIDER,
+                mode=selector.NumberSelectorMode.BOX,
             )
         ),
         vol.Required(
@@ -75,7 +75,7 @@ def _timing_schema(cur: dict[str, Any]) -> dict:
         ): selector.NumberSelector(
             selector.NumberSelectorConfig(
                 min=2, max=60, step=1, unit_of_measurement="s",
-                mode=selector.NumberSelectorMode.SLIDER,
+                mode=selector.NumberSelectorMode.BOX,
             )
         ),
         vol.Required(
@@ -89,7 +89,7 @@ def _timing_schema(cur: dict[str, Any]) -> dict:
             CONF_MAX_SAMPLES, default=cur.get(CONF_MAX_SAMPLES, DEFAULT_MAX_SAMPLES)
         ): selector.NumberSelector(
             selector.NumberSelectorConfig(
-                min=5, max=100, step=5, mode=selector.NumberSelectorMode.SLIDER,
+                min=5, max=100, step=1, mode=selector.NumberSelectorMode.BOX,
             )
         ),
     }
@@ -313,8 +313,8 @@ class PowerLearnerOptionsFlow(OptionsFlow):
                     default=current.get(CONF_ENERGY_MIN_CONFIDENCE, 0),
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
-                        min=0, max=100, step=5, unit_of_measurement="%",
-                        mode=selector.NumberSelectorMode.SLIDER,
+                        min=0, max=100, step=1, unit_of_measurement="%",
+                        mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
             }

@@ -39,6 +39,9 @@
 - Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
 - Learning from history uses the same rules
 
+## Done in 0.8.2
+- Options: input boxes instead of sliders (seconds, samples, confidence), so nothing moves by accident
+
 ## Done in 0.8.1
 - Calibration waits for the meter after each switch action (up to 15 s) instead of a fixed delay: meters like the Shelly 3EM sometimes report 5–6 s late
 - Measuring points and phases are shown by the power sensor's name instead of a made-up L1/L2/L3 (WattHound cannot know which phase a sensor is)
