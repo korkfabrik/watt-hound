@@ -1,0 +1,25 @@
+# Changelog
+
+Short notes per version, shown as release notes in the Marketplace. Each
+release takes its section from here (the Validate workflow checks that the
+version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
+
+## 0.8.2
+- Settings: input boxes instead of sliders, so nothing moves by accident.
+- Choose what to track: lights and switches only from selected integrations (keeps AdGuard, Pi-hole & co. out), pick single lights and switches by hand, or track only the picked ones to start small. Learned values of devices that drop out are kept.
+
+## 0.8.1
+- Calibration waits for the meter after each switch action (up to 15 s) instead of a fixed delay. Meters like the Shelly 3EM sometimes report 5–6 s late.
+- The calibration notification shows the right number of learned measurements also when a run stops, and why measurements failed.
+- Measuring points and phases are shown by the name of your power sensor instead of a made-up L1/L2/L3. Templates checking `phase == "L1"` need the sensor name now.
+
+## 0.8.0
+- Calibration: a *Calibrate* button for lights you enable in the settings. Press twice to start; WattHound warms the light up at 100 %, switches it on and off alone (dimmable lights optionally at 100/65/40/15 %), pauses selected sync automations and restores everything afterwards, also after a restart. *Stop calibration* aborts at once.
+
+## 0.7.0
+- Measuring points: sub-meters in the settings; each device is read from the smallest meter it shows up on. Multi-phase loads are summed over their phases.
+- New diagnostic sensor *Measuring Point* per device.
+
+## 0.6.0
+- Lights switched together (same moment or same automation) are measured as a group instead of being thrown away.
+- Confidence takes spread and age of the measurements into account; option to count energy only from a minimum confidence.

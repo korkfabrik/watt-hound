@@ -14,6 +14,18 @@ jobs:
           category: integration
           ignore: brands topics
 
+  changelog:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: CHANGELOG.md has a section for the manifest version
+        run: |
+          version=$(jq -r .version custom_components/watt_hound/manifest.json)
+          grep -qx "## $version" CHANGELOG.md || {
+            echo "::error file=CHANGELOG.md::No section '## $version' in CHANGELOG.md"
+            exit 1
+          }
+
   hassfest:
     runs-on: ubuntu-latest
     steps:

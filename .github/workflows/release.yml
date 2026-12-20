@@ -36,17 +36,29 @@ jobs:
           echo "Manifest version: $version"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Create release if missing
+      - name: Create release if missing (else update its notes)
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           tag="v$VERSION"
+          # Release notes: the version's section of CHANGELOG.md
+          awk -v v="$VERSION" '$0 == "## " v {f=1; next} /^## /{if (f) exit} f' CHANGELOG.md > notes.md
           if gh release view "$tag" >/dev/null 2>&1; then
-            echo "Release $tag already exists, nothing to do."
+            if [ -s notes.md ]; then
+              gh release edit "$tag" --notes-file notes.md
+              echo "Release $tag exists, notes updated from CHANGELOG.md."
+            else
+              echo "Release $tag already exists, nothing to do."
+            fi
             exit 0
+          fi
+          if [ -s notes.md ]; then
+            notes=(--notes-file notes.md)
+          else
+            notes=(--generate-notes)
           fi
           gh release create "$tag" \
             --target "$SHA" \
             --title "WattHound $VERSION" \
-            --generate-notes
+            "${notes[@]}"
           echo "Created release $tag for $SHA"

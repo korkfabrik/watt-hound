@@ -14,4 +14,4 @@ Once a plugin release for HA 2026.12 exists, plain `pytest` works and the start 
 
 ## Releasing
 
-Raise `version` in `custom_components/watt_hound/manifest.json` and push to `main`. When the *Validate* workflow has passed, the *Release* workflow creates the GitHub release `vX.Y.Z` with generated notes. The Marketplace offers it as an update.
+Raise `version` in `custom_components/watt_hound/manifest.json`, add a short `## X.Y.Z` section to `CHANGELOG.md` (Validate fails without it) and push to `main`. When the *Validate* workflow has passed, the *Release* workflow creates the GitHub release `vX.Y.Z` with that section as release notes, which the Marketplace shows. If the release already exists, its notes are updated from `CHANGELOG.md`.
