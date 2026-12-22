@@ -77,7 +77,7 @@
           "included_entities": "Diese Lichter und Schalter immer verfolgen",
           "only_included": "Nur die oben gewählten Entitäten verfolgen"
         },
-        "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten. Du kannst zwischen einem Gesamtsensor und einem Sensor pro Phase wechseln.",
+        "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten. Du kannst zwischen einem Gesamtsensor und einem Sensor pro Phase wechseln.\n\n{timing}",
         "data_description": {
           "history_days": "Wie weit der Button „Learn from history“ am WattHound-Gerät zurückliest. Gelesen wird nur die Zeit vor der Einrichtung von WattHound, nichts wird doppelt gezählt.",
           "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Accuracy*).",

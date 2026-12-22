@@ -1,6 +1,6 @@
 """Buttons.
 
-WattHound device: learn from history, stop calibration.
+WattHound device: learn from history, check timing, stop calibration.
 Each device: reset learned power; calibrate (only lights and switches enabled
 for calibration in the options).
 """
@@ -37,7 +37,11 @@ async def async_setup_entry(
             ]
             async_add_entities(buttons)
 
-    async_add_entities([LearnFromHistoryButton(entry), StopCalibrationButton(coordinator, entry)])
+    async_add_entities([
+        LearnFromHistoryButton(entry),
+        CheckTimingButton(entry),
+        StopCalibrationButton(coordinator, entry),
+    ])
     _add(coordinator.all_tracked_entities())
     entry.async_on_unload(
         coordinator.add_new_entity_callback(lambda entity_id: _add([entity_id]))
@@ -69,6 +73,30 @@ class LearnFromHistoryButton(ButtonEntity):
         from . import async_start_history
 
         async_start_history(self.hass, self._entry, manual=True)
+
+
+class CheckTimingButton(ButtonEntity):
+    """Reads the recorder: how late the meter shows switch actions; suggests timing."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Check timing"
+    _attr_icon = "mdi:timer-cog-outline"
+
+    def __init__(self, entry: ConfigEntry) -> None:
+        self._entry = entry
+        self._attr_unique_id = f"{entry.entry_id}_check_timing"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="WattHound",
+            manufacturer="WattHound",
+            model="Household overview",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    async def async_press(self) -> None:
+        from . import async_start_timing
+
+        async_start_timing(self.hass, self._entry)
 
 
 class StopCalibrationButton(ButtonEntity):

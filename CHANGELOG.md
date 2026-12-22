@@ -4,6 +4,9 @@ Short notes per version, shown as release notes in the Marketplace. Each
 release takes its section from here (the Validate workflow checks that the
 version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
 
+## 0.9.0
+- New button *Check timing* on the WattHound device: reads the last 10 days of history and shows how late your meter reports switch actions, how often it reports and which measure delay and clean window fit. Only a suggestion, nothing is changed automatically; it also appears at the top of the settings.
+
 ## 0.8.2
 - Settings: input boxes instead of sliders, so nothing moves by accident.
 - Choose what to track: lights and switches only from selected integrations (keeps AdGuard, Pi-hole & co. out), pick single lights and switches by hand, or track only the picked ones to start small. Learned values of devices that drop out are kept.

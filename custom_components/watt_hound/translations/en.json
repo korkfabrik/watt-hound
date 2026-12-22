@@ -77,7 +77,7 @@
           "included_entities": "Always track these lights and switches",
           "only_included": "Track only the entities picked above"
         },
-        "description": "Changes take effect immediately; learned values are kept. You can switch between one total sensor and one sensor per phase.",
+        "description": "Changes take effect immediately; learned values are kept. You can switch between one total sensor and one sensor per phase.\n\n{timing}",
         "data_description": {
           "history_days": "How far back the \"Learn from history\" button on the WattHound device reads. Only the time before WattHound was set up is read, so nothing is counted twice.",
           "validate_metered": "Also learns lights and switches whose device has its own power sensor (Shelly Plug, 1PM, ...) and compares the result with that sensor. Shows how accurate WattHound is in your home (sensor *Accuracy*).",

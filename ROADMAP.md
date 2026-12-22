@@ -39,6 +39,10 @@
 - Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
 - Learning from history uses the same rules
 
+## Done in 0.9.0
+- Timing check (button on the WattHound device): reads the last 10 days of recorder history, times how late the meter shows each switch action that happened alone, reports typical/90 %/max reaction, the meter's report interval and actions that never showed up; suggests measure delay (90 % + 1 s) and clean window. Notification plus hint at the top of the options, never applied silently
+- Open: run it automatically after the first history learning; use the accuracy check as a second signal
+
 ## Done in 0.8.2
 - Options: input boxes instead of sliders (seconds, samples, confidence), so nothing moves by accident
 - What to track: lights and switches only from selected integrations (keeps AdGuard & co. out), entities picked by hand, and "only the picked ones" to start small
@@ -72,14 +76,7 @@
 - No network or cloud access, no telemetry, everything stays local (`iot_class: calculated`, no requirements)
 - README note: estimated values, not for billing and not a protective function
 
-## Next – Timing suggestions from history
-- During "Learn from history", measure for each clean switch event how long the meter takes to reach and hold the new value
-- Suggest `measure_delay` (e.g. 90th percentile + margin) and `clean_window` from that, as notification and pre-filled values in the options. Never applied silently
-- Also detect the meter's update interval and say so when it is too coarse for a meaningful suggestion
-- Note: recorder keeps raw states 10 days by default, usually enough samples
-- The accuracy check (0.5.0) gives a second, independent signal: learned vs. own power sensor
-
-## Then – Cleaner measurements
+## Next – Cleaner measurements
 - Subtract metered loads: devices with their own power sensor (heat pump, wallbox, washing machine, Shelly plugs) are subtracted from the measuring point before every measurement, so their fluctuations no longer spoil measurements
 - Untracked switches count as disturbance: switch events of excluded devices and devices with their own meter go into the dirty detection too (today they are invisible, so a measurement during them can learn a wrong value)
 - Background noise: learn how much a measuring point moves on its own (fridge compressor, pumps) and reject measurements within that noise; helps small lamps (< 5 W) most

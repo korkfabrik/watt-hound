@@ -10,6 +10,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers.start import async_at_started
 from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util
 
 from .const import (
     CONF_EXCLUDED_ENTITIES,
@@ -23,6 +24,7 @@ from .const import (
 from .calibration import Calibration
 from .coordinator import PowerLearnerCoordinator
 from .history import HistoryResult, async_learn_from_history
+from .timing import async_analyse_timing, timing_message
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -139,6 +141,34 @@ def _history_message(result: HistoryResult, days: int) -> str:
         f"{result.group} moments with several devices, {result.dirty} dirty. "
         "Energy and on-time count from setup onwards."
     )
+
+
+def async_start_timing(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """Check the meter's timing in the background (reads the recorder only)."""
+    coordinator: PowerLearnerCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is None or coordinator.timing_running:
+        return
+    coordinator.timing_running = True
+
+    async def _run() -> None:
+        try:
+            result = await async_analyse_timing(coordinator)
+        finally:
+            coordinator.timing_running = False
+        if result.delay is not None:
+            coordinator.timing_suggestion = {
+                "delay": result.delay,
+                "window": result.window,
+                "events": len(result.lags),
+                "p90": result.p90,
+                "at": dt_util.utcnow().isoformat(),
+            }
+            await coordinator.async_save()
+        persistent_notification.async_create(
+            hass, timing_message(result), "WattHound: timing", f"{DOMAIN}_timing"
+        )
+
+    entry.async_create_task(hass, _run(), f"{DOMAIN} timing check")
 
 
 async def _async_update_listener(hass: HomeAssistant, entry: ConfigEntry) -> None:

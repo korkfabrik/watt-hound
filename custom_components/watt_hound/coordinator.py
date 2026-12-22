@@ -190,6 +190,9 @@ class PowerLearnerCoordinator:
         self.history_start: datetime = created_at or dt_util.utcnow()
         self.is_new = False  # nothing stored yet: first start of this entry
         self.history_running = False
+        self.timing_running = False
+        # Last timing check: {"delay", "window", "events", "p90", "at"} or None
+        self.timing_suggestion: dict[str, Any] | None = None
         self._stats: dict[str, DeviceStats] = {}
         self._groups = GroupStore(self.max_samples)
         self._solution: dict[str, dict[int | None, Solved]] | None = None
@@ -990,6 +993,8 @@ class PowerLearnerCoordinator:
                     self._stats[stats.entity_id] = stats
                 except Exception as exc:  # noqa: BLE001
                     _LOGGER.warning("Could not restore stats for %s: %s", item, exc)
+        if data and isinstance(data.get("timing"), dict):
+            self.timing_suggestion = data["timing"]
         if data:
             try:
                 self._groups = GroupStore.from_list(data.get("groups"), self.max_samples)
@@ -1007,4 +1012,5 @@ class PowerLearnerCoordinator:
             "devices": [s.to_dict() for s in self._stats.values()],
             "groups": self._groups.to_list(),
             "history_start": self.history_start.isoformat(),
+            "timing": self.timing_suggestion,
         }

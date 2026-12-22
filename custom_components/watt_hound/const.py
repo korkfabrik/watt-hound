@@ -103,6 +103,18 @@ AGE_FULL_DAYS = 30
 AGE_ZERO_DAYS = 180
 AGE_MIN_FACTOR = 0.5
 
+# Timing check (reads the recorder history, suggests, never changes anything)
+TIMING_DAYS = 10  # recorder keeps raw states 10 days by default
+TIMING_ISOLATION_BEFORE = 10  # s without other switch actions before ...
+TIMING_ISOLATION_AFTER = 30  # ... and after an action that is looked at
+TIMING_SETTLE_FROM = 15  # s after the action: the meter has settled from here ...
+TIMING_SETTLE_TO = 25  # ... to here
+TIMING_MIN_STEP = 3.0  # W: smaller changes cannot be timed
+TIMING_REACH_SHARE = 0.8  # the change counts as arrived at this share ...
+TIMING_HOLD_SHARE = 0.6  # ... if it stays above this share afterwards
+TIMING_MARGIN = 1.0  # s added to the 90 % quantile of the reaction times
+TIMING_MIN_EVENTS = 8  # clear switch actions needed for a suggestion
+
 # Calibration (the only time WattHound switches anything, started by hand)
 CAL_WARMUP = 60  # s at 100 % before the first measurement (LED drivers drift)
 CAL_FULL_MEASUREMENTS = 5  # off/on measurements at 100 % after the warm-up

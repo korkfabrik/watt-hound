@@ -369,7 +369,28 @@ class PowerLearnerOptionsFlow(OptionsFlow):
                 ),
             }
         )
-        return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+        return self.async_show_form(
+            step_id="init", data_schema=schema, errors=errors,
+            description_placeholders={"timing": self._timing_hint()},
+        )
+
+    def _timing_hint(self) -> str:
+        """Last suggestion of *Check timing*, shown above the settings."""
+        coordinator = self.hass.data.get(DOMAIN, {}).get(self.config_entry.entry_id)
+        timing = getattr(coordinator, "timing_suggestion", None)
+        if not timing:
+            return ""
+        if (self.hass.config.language or "").startswith("de"):
+            return (
+                f"**Zeitprüfung:** Messverzögerung {timing['delay']:g} s, "
+                f"Messfenster {timing['window']} s "
+                f"(aus {timing['events']} Schaltvorgängen, 90 % innerhalb {timing['p90']:.1f} s)."
+            )
+        return (
+            f"**Timing check:** measure delay {timing['delay']:g} s, "
+            f"clean window {timing['window']} s "
+            f"(from {timing['events']} switch actions, 90 % within {timing['p90']:.1f} s)."
+        )
 
     async def async_step_parents(
         self, user_input: dict[str, Any] | None = None

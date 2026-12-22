@@ -163,6 +163,7 @@ The device **WattHound** has these as well:
 |---|---|
 | `sensor.watthound_unexplained_power` | House power minus the learned power of all devices that are on: what WattHound cannot assign yet (standby, fridge, devices still learning). Attributes `house_power`, `explained_power`. |
 | `button.watthound_learn_from_history` | Learn from the recorder history (see [Learning from history](#learning-from-history)) |
+| `button.watthound_check_timing` | Check how late the meter shows switch actions and suggest the timing (see [Timing check](#timing-check)) |
 | `button.watthound_stop_calibration` | Stop a running [calibration](#calibration) at once; everything is restored |
 | `sensor.watthound_accuracy` | Only with the [accuracy check](#accuracy-check): how close WattHound comes to devices that measure themselves, in % |
 
@@ -222,6 +223,20 @@ Turn on **Check accuracy with devices that measure themselves** (step 3 or *Conf
 - Its attribute `hint` helps with the timing: if WattHound measures clearly less than the devices report, the meter had not caught up yet, so try a longer measure delay. If it measures clearly more, other loads changed at the same time, so try a longer clean window.
 
 The accuracy of these devices tells you how well WattHound works for the others in your home.
+
+---
+
+## Timing check
+
+Many meters report a switch action a few seconds late (the Shelly 3EM sometimes 5–6 s). If the *Measure delay* is shorter, WattHound reads the meter too early and learns too little.
+
+Press **WattHound → Check timing**. WattHound reads the recorder history of the last 10 days (read only, nothing is learned) and looks at every switch action of a tracked light or switch that happened alone (nothing else switched 10 s before or 30 s after). For each it finds the first meter report from which the change is there and stays. A notification then shows:
+
+- how late the meter typically shows a switch action, and within how many seconds 90 % have arrived
+- how often the meter reports, and how many switch actions never showed up at all (meters that only report larger changes cannot see very small lamps)
+- a suggested *Measure delay* (90 % arrived + 1 s) and *Clean window*, needing at least 8 clear switch actions
+
+Nothing is changed automatically: the suggestion is also shown at the top of *Configure*, enter it there if it fits.
 
 ---
 
