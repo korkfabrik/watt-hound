@@ -44,4 +44,6 @@ jobs:
       # top and bridged by a start script until the plugin catches up.
       - run: pip install "pytest-homeassistant-custom-component==0.13.375"
       - run: pip install "homeassistant==2026.12.2"
+      # habluetooth 10 dropped recover_adapter, which the test plugin patches
+      - run: pip install "habluetooth==7.3.0"
       - run: python scripts/pytest_ha_next.py -v
