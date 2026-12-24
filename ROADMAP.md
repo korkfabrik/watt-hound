@@ -39,6 +39,13 @@
 - Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
 - Learning from history uses the same rules
 
+## Done in 0.10.0
+- Untracked lights/switches count as disturbance (not: unselected integrations, config, hidden)
+- Metered devices with a switch disturb when their power moves. Not subtracted as first planned: house meter and plug report seconds apart (3EM 2–6 s), so subtracting would add jumps, and their phase is unknown
+- What moves with a device nearly always (≥ 3 times, ≥ 80 %) belongs to it and does not block learning
+- Background noise per measuring point: discards measurements that start while the meter is moving (judged only before the switch action, so no bias), caps the confidence of loads smaller than twice the noise
+- Open: the same rules when learning from history
+
 ## Done in 0.9.0
 - Timing check (button on the WattHound device): reads the last 10 days of recorder history, times how late the meter shows each switch action that happened alone, reports typical/90 %/max reaction, the meter's report interval and actions that never showed up; suggests measure delay (90 % + 1 s) and clean window. Notification plus hint at the top of the options, never applied silently
 - Open: run it automatically after the first history learning; use the accuracy check as a second signal
@@ -76,12 +83,7 @@
 - No network or cloud access, no telemetry, everything stays local (`iot_class: calculated`, no requirements)
 - README note: estimated values, not for billing and not a protective function
 
-## Next – Cleaner measurements
-- Subtract metered loads: devices with their own power sensor (heat pump, wallbox, washing machine, Shelly plugs) are subtracted from the measuring point before every measurement, so their fluctuations no longer spoil measurements
-- Untracked switches count as disturbance: switch events of excluded devices and devices with their own meter go into the dirty detection too (today they are invisible, so a measurement during them can learn a wrong value)
-- Background noise: learn how much a measuring point moves on its own (fridge compressor, pumps) and reject measurements within that noise; helps small lamps (< 5 W) most
-
-## Then – Base load watchdog
+## Next – Base load watchdog
 - Goal: catch devices without a switch in HA that were left running at night (heater, basement light) and show slow drift of the base load over months
 - Signal: Unexplained Power, so learned lights that are on are already subtracted. Per measuring point if available, so the message says where ("L2 about 120 W above base load since 01:30")
 - Needs consumption, not grid import: with a battery the inverter regulates night loads away, grid import stays near 0. README: how to build consumption per phase (grid import per phase + inverter output per phase, or the inverter's own load sensors) and that slow sensors (e.g. 30–60 s polling) are fine for the watchdog but not for learning lights

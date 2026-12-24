@@ -281,6 +281,7 @@ class PowerLearnerSensor(_WattHoundSensor):
             ATTR_OFF_DELTA_AVG: round(off_avg, 1) if off_avg is not None else None,
             ATTR_DIRTY_COUNT: stats.dirty_count,
             ATTR_LAST_CLEAN: stats.last_clean_ts,
+            "last_rejected": self._coordinator.last_rejected(entity_id),
             "tracked_entity": self._tracked_entity_id,
             ATTR_SOURCE: self._coordinator.source_of(entity_id),
             ATTR_SYNCED_WITH: self._coordinator.synced_with(entity_id),
@@ -526,6 +527,11 @@ class UnexplainedPowerSensor(SensorEntity):
         return {
             "house_power": None if house is None else round(house, 1),
             "explained_power": round(self._coordinator.explained_power(), 1),
+            "background_noise": {
+                self._coordinator.point_name(p): None if n is None else round(n, 1)
+                for p in self._coordinator.points
+                for n in (self._coordinator.noise_of([p]),)
+            },
         }
 
 

@@ -103,6 +103,18 @@ AGE_FULL_DAYS = 30
 AGE_ZERO_DAYS = 180
 AGE_MIN_FACTOR = 0.5
 
+# Loads that are not learned but disturb (see disturb.py)
+LOAD_MOVE_MIN_W = 3.0  # a metered device moving less than this is ignored ...
+LOAD_MOVE_SHARE = 0.1  # ... or less than this share of the measured change
+COMPANION_SHARE = 0.8  # something that moves with a device this often belongs to it
+COMPANION_MIN_EVENTS = 3  # ... seen in at least this many measurements
+COMPANION_WINDOW = 50  # counts are halved here, so old habits fade
+NOISE_QUANTILE = 0.9  # background noise: 90 % of the quiet samples move less
+NOISE_MIN_SAMPLES = 30  # one per minute without switch actions
+NOISE_MAX_SAMPLES = 240
+UNREST_MIN_W = 3.0  # movement before a switch action below this never matters
+UNREST_SHARE = 0.1  # ... nor below this share of the measured change
+
 # Timing check (reads the recorder history, suggests, never changes anything)
 TIMING_DAYS = 10  # recorder keeps raw states 10 days by default
 TIMING_ISOLATION_BEFORE = 10  # s without other switch actions before ...

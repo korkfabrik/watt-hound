@@ -34,6 +34,9 @@ from .const import (
     CHANGE_MIN_W,
     CHANGE_SHARE,
     CHANGE_SPREAD,
+    COMPANION_MIN_EVENTS,
+    COMPANION_SHARE,
+    COMPANION_WINDOW,
 )
 
 if TYPE_CHECKING:
@@ -128,6 +131,10 @@ class DeviceStats:
     switch_count: int = 0
     partners: dict[str, int] = field(default_factory=dict)
     group_count: int = 0  # measurements together with other devices
+    # Untracked devices and foreign power sensors that moved during a
+    # measurement, out of companion_checks measurements
+    companions: dict[str, int] = field(default_factory=dict)
+    companion_checks: int = 0
 
     # ------------------------------------------------------------------
     # Core update
@@ -190,6 +197,24 @@ class DeviceStats:
             other for other, n in self.partners.items()
             if n >= min_events and n / self.switch_count >= min_share
         )
+
+    def add_companions(self, sources: Iterable[str]) -> None:
+        """One measurement, and what else moved during it."""
+        self.companion_checks += 1
+        for source in sources:
+            self.companions[source] = self.companions.get(source, 0) + 1
+        if self.companion_checks >= COMPANION_WINDOW:
+            self.companion_checks //= 2
+            self.companions = {k: n // 2 for k, n in self.companions.items() if n > 1}
+
+    def is_companion(self, source: str) -> bool:
+        """True if it moves with this device nearly always, so it belongs to it.
+
+        E.g. the relay behind a light, or the metered plug a lamp is on.
+        Treating those as disturbance would discard every measurement.
+        """
+        n = self.companions.get(source, 0)
+        return n >= COMPANION_MIN_EVENTS and n / self.companion_checks >= COMPANION_SHARE
 
     # ------------------------------------------------------------------
     # Change detection
@@ -458,6 +483,8 @@ class DeviceStats:
             "switch_count": self.switch_count,
             "partners": self.partners,
             "group_count": self.group_count,
+            "companions": self.companions,
+            "companion_checks": self.companion_checks,
         }
 
     @classmethod
@@ -489,4 +516,6 @@ class DeviceStats:
         obj.switch_count = int(data.get("switch_count", 0))
         obj.partners = {str(k): int(v) for k, v in (data.get("partners") or {}).items()}
         obj.group_count = int(data.get("group_count", 0))
+        obj.companions = {str(k): int(v) for k, v in (data.get("companions") or {}).items()}
+        obj.companion_checks = int(data.get("companion_checks", 0))
         return obj

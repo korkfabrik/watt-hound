@@ -25,7 +25,8 @@ binding) are measured as a group; see measure.py and groups.py.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable
+import math
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Optional
@@ -39,6 +40,8 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    CAL_METER_TIMEOUT,
+    CAL_SETTLE,
     CONF_CLEAN_WINDOW,
     CONF_ENERGY_MIN_CONFIDENCE,
     CONF_EXCLUDED_ENTITIES,
@@ -77,6 +80,14 @@ from .const import (
     USAGE_INTERVAL,
     power_sensors,
 )
+from .disturb import (
+    Noise,
+    ValueLog,
+    load_threshold,
+    noise_confidence,
+    switches_near,
+    unrest_threshold,
+)
 from .groups import GroupStore, Solved, solve
 from .measure import (
     ClusterResult,
@@ -100,6 +111,17 @@ def brightness_level(state: State | None) -> float | None:
     if not isinstance(brightness, (int, float)):
         return None
     return min(max(brightness / 255, 0.0), 1.0)
+
+
+def watts(state: State) -> float | None:
+    """Value of a power sensor in W, None without a usable number."""
+    try:
+        value = float(state.state)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(value):
+        return None
+    return value * 1000 if state.attributes.get("unit_of_measurement") == "kW" else value
 
 
 def is_group_state(state: State) -> bool:
@@ -212,6 +234,12 @@ class PowerLearnerCoordinator:
         # calibration, not here (they still disturb other measurements)
         self.calibrating: set[str] = set()
         self.calibration: Any = None  # calibration.Calibration, set in __init__
+        # Loads that are not learned but disturb, and background noise
+        self._foreign_events: list[tuple[datetime, str]] = []
+        self._loads: dict[str, str | None] = {}  # foreign power sensor → device id
+        self._values = ValueLog()  # measuring points and foreign power sensors
+        self._noise = Noise()
+        self._last_rejected: dict[str, str] = {}
         self.topology = self._build_topology()
 
     # ------------------------------------------------------------------
@@ -391,6 +419,22 @@ class PowerLearnerCoordinator:
                 EVENT_STATE_CHANGED, self._handle_state_change, event_filter=_event_filter
             )
         )
+        self._refresh_loads()
+
+        @callback
+        def _foreign_filter(event_data: dict[str, Any]) -> bool:
+            entity_id = event_data.get("entity_id", "")
+            return (
+                entity_id in self._loads
+                or entity_id in self.points
+                or self._is_foreign_switch(entity_id, event_data.get("new_state"))
+            )
+
+        self._unsub.append(
+            self.hass.bus.async_listen(
+                EVENT_STATE_CHANGED, self._handle_foreign_change, event_filter=_foreign_filter
+            )
+        )
         self._unsub.append(
             async_track_time_interval(
                 self.hass, self._usage_tick, timedelta(seconds=USAGE_INTERVAL)
@@ -533,10 +577,20 @@ class PowerLearnerCoordinator:
             moment.events, raw, self._recent_events, self.clean_window,
             self.measure_delay, self.topology, self.location_of,
         )
+        reason = None
         if result.status == "dirty":
+            reason = "another tracked device switched"
+        elif result.status == "measured" and raw is not None:
+            first, last = moment.events[0].ts, moment.events[-1].ts
+            delta = sum(eq.value for eq in result.equations)
+            reason = self.disturbance(members, first, last, delta) or self._unrest(
+                members, first, delta
+            )
+        if reason is not None:
             for entity_id in members:
                 self._get_or_create_stats(entity_id).add_dirty()
-            _LOGGER.debug("%s: dirty (overlapping switches), skipping", ", ".join(sorted(members)))
+                self._last_rejected[entity_id] = reason
+            _LOGGER.debug("%s: dirty (%s), skipping", ", ".join(sorted(members)), reason)
         elif result.status == "measured":
 
             def _measure(event: SwitchEvent, stats: DeviceStats, delta: float) -> None:
@@ -672,6 +726,141 @@ class PowerLearnerCoordinator:
         cutoff = now - timedelta(seconds=keep)
         self._recent_events = [e for e in self._recent_events if e.ts > cutoff]
 
+    # ------------------------------------------------------------------
+    # Loads that are not learned, background noise (see disturb.py)
+    # ------------------------------------------------------------------
+
+    def _device_of(self, entity_id: str) -> str | None:
+        entry = self._ent_reg.async_get(entity_id)
+        return None if entry is None else entry.device_id
+
+    def _is_foreign_switch(self, entity_id: str, state: State | None) -> bool:
+        """A light or switch that may be a load, but is not tracked."""
+        domain = entity_id.split(".", 1)[0]
+        if domain not in ("light", "switch") or state is None or is_group_state(state):
+            return False
+        entry = self._ent_reg.async_get(entity_id)
+        if entry is not None:
+            if entry.entity_category is not None or entry.hidden_by is not None:
+                return False  # a setting, or wrapped by another entity
+            allowed = self.allowed_integrations(domain)
+            if allowed and entry.platform not in allowed:
+                return False  # the user said: no loads in this integration
+        return not self.is_tracked(entity_id, state)
+
+    def _refresh_loads(self) -> None:
+        """Power sensors of devices with a light or switch, except the meters'."""
+        meters = {d for p in self.points if (d := self._device_of(p)) is not None}
+        switchable = {
+            e.device_id for e in self._ent_reg.entities.values()
+            if e.domain in ("light", "switch") and e.disabled_by is None
+        } - meters - {None}
+        self._loads = {
+            e.entity_id: e.device_id for e in self._ent_reg.entities.values()
+            if e.domain == "sensor"
+            and e.device_id in switchable
+            and e.platform != DOMAIN
+            and e.disabled_by is None
+            and (e.device_class or e.original_device_class) == "power"
+            and e.entity_id not in self.points
+        }
+
+    @callback
+    def _handle_foreign_change(self, event: Event) -> None:
+        entity_id: str = event.data["entity_id"]
+        old, new = event.data.get("old_state"), event.data.get("new_state")
+        if old is None or new is None:
+            return
+        now = dt_util.utcnow()
+        if entity_id in self._loads or entity_id in self.points:
+            before, after = watts(old), watts(new)
+            if before is not None and after is not None and before != after:
+                self._values.add(entity_id, now, before, after)
+        elif {old.state, new.state} == {STATE_ON, STATE_OFF} or (
+            old.state == new.state == STATE_ON and brightness_level(old) != brightness_level(new)
+        ):
+            self._foreign_events.append((now, entity_id))
+        self._prune_foreign(now)
+
+    def _prune_foreign(self, now: datetime) -> None:
+        if self._moments:
+            now = min(now, self._moments[0].events[0].ts)
+        # A calibration step may wait for the meter much longer than usual
+        keep = self.clean_window + 2 * self.measure_delay + CAL_METER_TIMEOUT + CAL_SETTLE
+        cutoff = now - timedelta(seconds=keep)
+        self._foreign_events = [e for e in self._foreign_events if e[0] > cutoff]
+        self._values.prune(cutoff)
+
+    def disturbance(
+        self, members: set[str], first: datetime, last: datetime, delta: float
+    ) -> str | None:
+        """What spoilt a measurement of `delta` W, None if nothing did.
+
+        Also counts what moved: something that moves with a device nearly
+        every time belongs to it and is no disturbance.
+        """
+        now = dt_util.utcnow()
+        devices = {d for e in members if (d := self._device_of(e)) is not None}
+        found: dict[str, str] = {}
+        for source in switches_near(self._foreign_events, first, last, self.clean_window):
+            if self._device_of(source) not in devices:
+                found[source] = f"{self.point_name(source)} switched"
+        # The house meter reports late, so a load may have moved a bit earlier
+        moved = self._values.moved(first - timedelta(seconds=self.measure_delay), now)
+        for source, change in moved.items():
+            if (
+                source in self._loads
+                and self._loads[source] not in devices
+                and change >= load_threshold(delta)
+            ):
+                found[source] = f"{self.point_name(source)} moved by {change:.0f} W"
+        stats = [self._get_or_create_stats(e) for e in members]
+        for s in stats:
+            s.add_companions(found)
+        real = [text for src, text in found.items() if not any(s.is_companion(src) for s in stats)]
+        return ", ".join(sorted(real)) or None
+
+    def _read_from(self, entity_id: str) -> Location:
+        """Points a device is read from; all phases while that is unknown."""
+        return self.location_of(entity_id) or frozenset(self.power_sensors)
+
+    def _unrest(self, members: set[str], first: datetime, delta: float) -> str | None:
+        """The meter was already moving more than usual before the switch action.
+
+        Looks only at the time before, never at the measured value itself:
+        discarding small results would push the learned value up.
+        """
+        points = frozenset().union(*(self._read_from(e) for e in members))
+        noise = self._noise.of(points)
+        if noise is None:
+            return None
+        start = first - timedelta(seconds=self.measure_delay)
+        change = abs(sum(self._values.change(p, start, first) for p in points))
+        if change <= unrest_threshold(noise, delta):
+            return None
+        return f"the meter was already moving ({change:.0f} W) before the switch action"
+
+    @callback
+    def _sample_noise(self, now: datetime) -> None:
+        """Once a minute: how far each point moved in one measure delay."""
+        quiet_since = now - timedelta(seconds=self.clean_window + self.measure_delay)
+        if self.calibrating or any(e.ts > quiet_since for e in self._recent_events) or any(
+            ts > quiet_since for ts, _ in self._foreign_events
+        ):
+            return
+        start = now - timedelta(seconds=self.measure_delay)
+        for point in self.points:
+            if self._read_sensor(point) is not None:
+                self._noise.add(point, self._values.change(point, start, now))
+
+    def noise_of(self, points: Iterable[str]) -> float | None:
+        """Background noise in W, None until enough was seen."""
+        return self._noise.of(points)
+
+    def last_rejected(self, entity_id: str) -> str | None:
+        """Why the last discarded measurement was discarded (since the start)."""
+        return self._last_rejected.get(entity_id)
+
     def location_of(self, entity_id: str) -> Location | None:
         """Measuring point(s) a device's power is read from, None if unknown."""
         stats = self._stats.get(entity_id)
@@ -710,15 +899,7 @@ class PowerLearnerCoordinator:
 
     def _read_sensor(self, entity_id: str) -> Optional[float]:
         state = self.hass.states.get(entity_id)
-        if state is None:
-            return None
-        try:
-            value = float(state.state)
-        except (TypeError, ValueError):
-            return None
-        if state.attributes.get("unit_of_measurement") == "kW":
-            value *= 1000
-        return value
+        return None if state is None else watts(state)
 
     def _read_power(self) -> Optional[list[float]]:
         """Power per mains sensor in W; None if any of them has no value."""
@@ -808,7 +989,15 @@ class PowerLearnerCoordinator:
         stats = self._stats.get(entity_id)
         if self.source_of(entity_id) in (SOURCE_SOLVED, SOURCE_ESTIMATED):
             return min(v.confidence for v in self.solution()[entity_id].values())
-        return 0.0 if stats is None else stats.confidence(self.min_samples)
+        if stats is None:
+            return 0.0
+        confidence = stats.confidence(self.min_samples)
+        power = self.learned_power(entity_id)
+        if power is None:
+            return confidence
+        # A lamp smaller than the meter's own movement cannot be trusted
+        cap = noise_confidence(power, self._noise.of(self._read_from(entity_id)))
+        return round(min(confidence, cap), 3)
 
     def group_measurements(self, entity_id: str) -> int:
         return self._groups.members(entity_id)
@@ -872,6 +1061,8 @@ class PowerLearnerCoordinator:
         for entity_id in list(self._on_since):
             self._account_usage(entity_id, now, restart=True)
             self._notify_usage(entity_id)
+        self._refresh_loads()
+        self._sample_noise(now)
 
     def is_on(self, entity_id: str) -> bool:
         return entity_id in self._on_since
@@ -993,6 +1184,8 @@ class PowerLearnerCoordinator:
                     self._stats[stats.entity_id] = stats
                 except Exception as exc:  # noqa: BLE001
                     _LOGGER.warning("Could not restore stats for %s: %s", item, exc)
+        if data:
+            self._noise.load(data.get("noise"), self.points)
         if data and isinstance(data.get("timing"), dict):
             self.timing_suggestion = data["timing"]
         if data:
@@ -1013,4 +1206,5 @@ class PowerLearnerCoordinator:
             "groups": self._groups.to_list(),
             "history_start": self.history_start.isoformat(),
             "timing": self.timing_suggestion,
+            "noise": self._noise.to_dict(),
         }

@@ -176,6 +176,7 @@ class Calibration:
         self._learned: dict[str, int] = {}
         self._failed: dict[str, Counter] = {}
         self._disturbers: set[str] = set()
+        self._loads_moved = ""  # last load that spoilt a measurement
         self._contexts: set[str] = set()
         self._expected: dict[str, tuple[str, int | None]] = {}
         self._last_switch: dict[str, datetime] = {}
@@ -345,6 +346,7 @@ class Calibration:
         self._learned = dict.fromkeys(plan.entities, 0)
         self._failed = {e: Counter() for e in plan.entities}
         self._disturbers = set()
+        self._loads_moved = ""
         try:
             for automation in plan.automations:
                 await self._call("automation", "turn_off", automation, "paused for calibration")
@@ -389,6 +391,7 @@ class Calibration:
     _REASONS = {
         "no_change": "the meter showed no change within {timeout} s",
         "dirty": "other devices switched at the same time",
+        "load": "other loads moved",
         "no_value": "its measuring point had no value",
     }
 
@@ -405,6 +408,8 @@ class Calibration:
             what = self._REASONS[key].format(timeout=round(CAL_METER_TIMEOUT))
             if key == "dirty" and self._disturbers:
                 what += ": " + ", ".join(sorted(self._disturbers))
+            if key == "load" and self._loads_moved:
+                what += f", last: {self._loads_moved}"
             parts.append(f"{count} failed, {what}")
         return "; ".join(parts)
 
@@ -507,6 +512,10 @@ class Calibration:
             _LOGGER.debug("Calibration %s %s: meter showed no change", entity_id, step.action)
             return None, "no_change"
         value = event.sign * result.equations[0].value
+        if disturber := self.coordinator.disturbance({entity_id}, ts, ts, value):
+            _LOGGER.debug("Calibration %s %s: %s", entity_id, step.action, disturber)
+            self._loads_moved = disturber
+            return None, "load"
         if step.action != "dim" and not MIN_VALID_DELTA <= value <= MAX_VALID_DELTA:
             return None, "no_change"
         if step.action != "dim":

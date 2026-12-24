@@ -4,6 +4,11 @@ Short notes per version, shown as release notes in the Marketplace. Each
 release takes its section from here (the Validate workflow checks that the
 version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
 
+## 0.10.0
+- Cleaner measurements: untracked lights and switches, and metered devices (Shelly plug, 1PM, ...) whose power moves, now spoil a measurement instead of falsifying the learned value.
+- WattHound learns how much each meter moves on its own. Measurements that start while the meter is already moving are discarded, and lamps smaller than that noise get a lower confidence. With a minimum confidence for energy set, very small lamps may stop counting energy.
+- New attributes: `last_rejected` (why the last measurement was discarded) and `background_noise` on *Unexplained Power*.
+
 ## 0.9.0
 - New button *Check timing* on the WattHound device: reads the last 10 days of history and shows how late your meter reports switch actions, how often it reports and which measure delay and clean window fit. Only a suggestion, nothing is changed automatically; it also appears at the top of the settings.
 

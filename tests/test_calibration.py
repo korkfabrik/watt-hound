@@ -276,6 +276,29 @@ async def test_meter_shows_nothing(hass: HomeAssistant, hass_storage, freezer) -
     assert hass.states.get(HALL).state == "on"  # restored
 
 
+async def test_metered_load_spoils_one_measurement(
+    hass: HomeAssistant, hass_storage, freezer
+) -> None:
+    """A metered plug jumps once during the run: that step fails, with the reason."""
+    from tests.test_disturb import PLUG, _add_plug
+
+    _add_plug(hass)
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    cal = _calibration(hass, entry)
+    await _press(hass, "button.hall_calibrate")
+    await _press(hass, "button.hall_calibrate")
+    await _run(hass, freezer, cal, until=lambda: cal._learned.get(HALL, 0) >= 2)
+    off = lambda: hass.states.get(HALL).state == "off"  # noqa: E731
+    await _run(hass, freezer, cal, until=lambda: not off())
+    await _run(hass, freezer, cal, until=off)
+    hass.states.async_set(PLUG, "500", W)
+    await _run(hass, freezer, cal)
+
+    message = _message(hass)
+    assert "Calibration finished" in message
+    assert "other loads moved, last: plug power moved by 500 W" in message
+
+
 async def test_restore_after_restart(hass: HomeAssistant, hass_storage) -> None:
     """HA stopped in the middle of a run: restored first thing on start."""
     home, entry = await _setup(hass, hass_storage, partners=False)

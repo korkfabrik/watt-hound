@@ -22,6 +22,23 @@ If two devices switch a few seconds apart, within the clean window of each other
 
 Devices that switch in the **same moment** are different: see [Synced lights](#synced-lights).
 
+Loads that WattHound does not learn are watched too:
+
+- **Untracked lights and switches** (e.g. excluded ones) spoil a measurement when they switch within the clean window. Switches of integrations you did not select, config switches and hidden entities do not count.
+- **Devices with their own power sensor** and a switch (Shelly plug, 1PM, ...) spoil it when their power moved by more than 3 W and 10 % of the measured change.
+- Something that moves with a light nearly every time (at least 3 times and 80 %) belongs to it, e.g. the relay behind it or the metered plug it is on. It is no disturbance; the first two measurements are discarded until WattHound knows.
+
+The attribute `last_rejected` says why the last measurement was discarded.
+
+### Background noise
+
+Once a minute, while nothing is switched, WattHound notes how far each measuring point moves on its own within one measure delay. After about 30 quiet minutes it knows the usual movement (90 % of the time it is less; attribute `background_noise` of *Unexplained Power*) and uses it twice:
+
+- If the meter was already moving more than usual **just before** a switch action (fridge starting, clouds over the PV), the measurement is discarded. Results are never discarded for being small, that would push the learned value up.
+- A device that draws less than twice the noise gets a lower confidence: at most 50 % if it draws as much as the noise.
+
+These rules apply to live measurements; calibration uses those for other loads. Learning from history only knows the tracked lights and switches.
+
 ### One sensor per phase
 
 With one power sensor per phase (e.g. a Shelly 3EM), WattHound adds them up and reads the change per phase:
@@ -161,7 +178,7 @@ The device **WattHound** has these as well:
 
 | Entity | State |
 |---|---|
-| `sensor.watthound_unexplained_power` | House power minus the learned power of all devices that are on: what WattHound cannot assign yet (standby, fridge, devices still learning). Attributes `house_power`, `explained_power`. |
+| `sensor.watthound_unexplained_power` | House power minus the learned power of all devices that are on: what WattHound cannot assign yet (standby, fridge, devices still learning). Attributes `house_power`, `explained_power`, `background_noise` (W per power sensor, see [Background noise](#background-noise)). |
 | `button.watthound_learn_from_history` | Learn from the recorder history (see [Learning from history](#learning-from-history)) |
 | `button.watthound_check_timing` | Check how late the meter shows switch actions and suggest the timing (see [Timing check](#timing-check)) |
 | `button.watthound_stop_calibration` | Stop a running [calibration](#calibration) at once; everything is restored |
@@ -177,6 +194,7 @@ Attributes of the *Learned Power* sensor:
 - `on_delta_avg` – average measured delta on turn-on
 - `off_delta_avg` – average measured delta on turn-off
 - `dirty_count` – number of discarded dirty measurements
+- `last_rejected` – why the last measurement was discarded, e.g. `Washing machine power moved by 82 W` (since the last start)
 - `last_clean_measurement` – timestamp of last good sample
 - `phase`, `phase_sensor` – phase the device is on, by sensor name and entity id (only with one power sensor per phase; `null` until known). Multi-phase loads list all their phases and have no `phase_sensor`
 - `measuring_point` – the measuring point(s) the device is read from (only with several phases or sub-meters)
