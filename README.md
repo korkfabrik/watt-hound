@@ -179,6 +179,8 @@ The device **WattHound** has these as well:
 | Entity | State |
 |---|---|
 | `sensor.watthound_unexplained_power` | House power minus the learned power of all devices that are on: what WattHound cannot assign yet (standby, fridge, devices still learning). Attributes `house_power`, `explained_power`, `background_noise` (W per power sensor, see [Background noise](#background-noise)). |
+| `sensor.watthound_base_load` | What the house draws at night when nothing was left on (see [Base load watchdog](#base-load-watchdog)). Attributes `nights`, `last_night`, `by_point` |
+| `binary_sensor.watthound_base_load_high` | On while something is left running at night. Attributes `since`, `excess_power`, `measuring_point` |
 | `button.watthound_learn_from_history` | Learn from the recorder history (see [Learning from history](#learning-from-history)) |
 | `button.watthound_check_timing` | Check how late the meter shows switch actions and suggest the timing (see [Timing check](#timing-check)) |
 | `button.watthound_stop_calibration` | Stop a running [calibration](#calibration) at once; everything is restored |
@@ -229,6 +231,41 @@ actions:
 ```
 
 For dimmable lights, only brightness ranges that have their own measurements are compared. If you know a device changed, press its *Reset learned power* button: it learns from scratch right away.
+
+---
+
+## Base load watchdog
+
+Notices loads left running at night that have no switch in Home Assistant: a heater, the basement light.
+
+- **Base load:** every night WattHound takes the low value (10 % quantile) of the *unexplained* power in the last three hours of the night. The base load is the median of the last 14 nights. It is known after three nights; past nights are read from the recorder once, so usually it is there right away.
+- **Left running:** the low value of the last hour is at least 100 W above the base load. Fridges and freezers drop back to the base load in their pauses and do not trigger. The first verdict comes an hour after the start of the night.
+- **Where:** with several phases or sub-meters, the message names the one that shows most of the excess.
+- **Morning (7:00):** a notification says how the night was: normal, or what ran from when to when. There is no message during the night, only the binary sensor and an event.
+- **Evening (22:00):** a notification only if the house used clearly more than usual in the last half hour (more than on 90 % of the last 28 evenings, and at least 100 W above the usual value), with the learned devices that are on. It needs five evenings.
+
+Threshold, duration and all times can be changed under *Configure → Base load watchdog*, where you can also turn it off.
+
+**It needs your real consumption.** With a battery, grid import stays near zero at night and says nothing. Choose sensors for house consumption: per phase, grid import plus inverter output. With PV but no battery, grid import is fine, as nothing is produced at night or late in the evening. Slow sensors (30–60 s) are fine for the watchdog, but not for learning lights.
+
+If the meter reports nothing for 15 minutes, or too many values are missing, there is no verdict.
+
+The events `watt_hound_night_summary` and `watt_hound_evening_high` carry the text in `message`, e.g. for your phone:
+
+```yaml
+triggers:
+  - trigger: event
+    event_type: watt_hound_night_summary
+  - trigger: event
+    event_type: watt_hound_evening_high
+actions:
+  - action: notify.mobile_app_your_phone
+    data:
+      title: WattHound
+      message: "{{ trigger.event.data.message }}"
+```
+
+`watt_hound_base_load_high` fires at night, as soon as a load is noticed (`excess_power`, `base_load`, `measuring_point`, `since`).
 
 ---
 

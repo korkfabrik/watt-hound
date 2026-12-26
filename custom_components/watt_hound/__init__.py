@@ -25,10 +25,11 @@ from .calibration import Calibration
 from .coordinator import PowerLearnerCoordinator
 from .history import HistoryResult, async_learn_from_history
 from .timing import async_analyse_timing, timing_message
+from .watchdog import Watchdog
 
 _LOGGER = logging.getLogger(__name__)
 
-PLATFORMS = [Platform.SENSOR, Platform.BUTTON]
+PLATFORMS = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -41,6 +42,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     await coordinator.async_setup()
     coordinator.calibration = Calibration(hass, entry, coordinator)
+    coordinator.watchdog = Watchdog(hass, entry.entry_id, coordinator)
+    await coordinator.watchdog.async_setup()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
 
     # A calibration cut short by a restart: lights and automations back first
@@ -63,6 +66,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             async_start_history(hass, entry, manual=False)
 
         entry.async_on_unload(async_at_started(hass, _learn_on_start))
+    else:
+
+        @callback
+        def _learn_nights(_hass: HomeAssistant) -> None:
+            entry.async_create_background_task(
+                hass, coordinator.watchdog.async_learn_from_history(), f"{DOMAIN} learn base load"
+            )
+
+        entry.async_on_unload(async_at_started(hass, _learn_nights))
 
     _LOGGER.info("WattHound loaded for %s", config.get(CONF_POWER_SENSOR))
     return True
@@ -74,6 +86,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if unload_ok:
         coordinator: PowerLearnerCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
         await coordinator.calibration.async_unload()
+        await coordinator.watchdog.async_unload()
         await coordinator.async_unload()
     return unload_ok
 
@@ -82,6 +95,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     """Delete learned data when the integration entry is removed."""
     await Store(hass, STORAGE_VERSION, f"{STORAGE_KEY}.{entry.entry_id}").async_remove()
     await Store(hass, STORAGE_VERSION, f"{DOMAIN}.calibration.{entry.entry_id}").async_remove()
+    await Store(hass, STORAGE_VERSION, f"{DOMAIN}.watchdog.{entry.entry_id}").async_remove()
 
 
 async def async_remove_config_entry_device(
@@ -123,6 +137,8 @@ def async_start_history(hass: HomeAssistant, entry: ConfigEntry, *, manual: bool
             persistent_notification.async_create(
                 hass, _history_message(result, days), "WattHound", f"{DOMAIN}_history"
             )
+        # After the lights: what they draw is not part of the base load
+        await coordinator.watchdog.async_learn_from_history()
 
     entry.async_create_task(hass, _run(), f"{DOMAIN} learn from history")
 

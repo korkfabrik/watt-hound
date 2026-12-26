@@ -234,6 +234,7 @@ class PowerLearnerCoordinator:
         # calibration, not here (they still disturb other measurements)
         self.calibrating: set[str] = set()
         self.calibration: Any = None  # calibration.Calibration, set in __init__
+        self.watchdog: Any = None  # watchdog.Watchdog, set in __init__
         # Loads that are not learned but disturb, and background noise
         self._foreign_events: list[tuple[datetime, str]] = []
         self._loads: dict[str, str | None] = {}  # foreign power sensor → device id
@@ -927,6 +928,14 @@ class PowerLearnerCoordinator:
                 values[sub] = value
         return values
 
+    def read_sensor(self, sensor_id: str) -> float | None:
+        """Value of one measuring point in W."""
+        return self._read_sensor(sensor_id)
+
+    def reports_kw(self, sensor_id: str) -> bool:
+        state = self.hass.states.get(sensor_id)
+        return state is not None and state.attributes.get("unit_of_measurement") == "kW"
+
     def house_power(self) -> Optional[float]:
         """Total power of all power sensors in W."""
         values = self._read_power()
@@ -1009,11 +1018,14 @@ class PowerLearnerCoordinator:
 
     def explained_power(self) -> float:
         """Sum of the learned power of all tracked devices that are on now."""
-        total = 0.0
-        for entity_id in self._on_since:
-            if p := self.power_at(entity_id, self._levels.get(entity_id)):
-                total += p
-        return total
+        return sum((power for _, power in self.running_loads()), 0.0)
+
+    def running_loads(self) -> list[tuple[str, float]]:
+        """Tracked devices that are on now, with their learned power."""
+        return [
+            (entity_id, power) for entity_id in self._on_since
+            if (power := self.power_at(entity_id, self._levels.get(entity_id)))
+        ]
 
     # ------------------------------------------------------------------
     # Usage accounting (on-time, energy)

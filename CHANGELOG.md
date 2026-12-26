@@ -4,6 +4,11 @@ Short notes per version, shown as release notes in the Marketplace. Each
 release takes its section from here (the Validate workflow checks that the
 version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
 
+## 0.11.0
+- Base load watchdog: learns what the house draws at night and notices loads left running that have no switch in Home Assistant, including the phase or sub-meter they are on.
+- Every morning at 7:00 a summary of the night, at 22:00 a hint if consumption is unusually high. No messages at night. Both also come as events, e.g. for your phone.
+- New: `sensor.watthound_base_load` and `binary_sensor.watthound_base_load_high`. Settings under *Configure → Base load watchdog*, where it can also be turned off.
+
 ## 0.10.0
 - Cleaner measurements: untracked lights and switches, and metered devices (Shelly plug, 1PM, ...) whose power moves, now spoil a measurement instead of falsifying the learned value.
 - WattHound learns how much each meter moves on its own. Measurements that start while the meter is already moving are discarded, and lamps smaller than that noise get a lower confidence. With a minimum confidence for energy set, very small lamps may stop counting energy.

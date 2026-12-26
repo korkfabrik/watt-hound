@@ -90,6 +90,26 @@
           "switch_integrations": "Leer: Schalter aller Integrationen. Wähle nur Integrationen, die echte Verbraucher schalten (Shelly, ZHA, …), keine Dienste wie AdGuard oder Pi-hole.",
           "included_entities": "Werden unabhängig von den Filtern oben verfolgt, z. B. ein einzelner Schalter aus einer nicht gewählten Integration.",
           "only_included": "Klein anfangen: WattHound verfolgt nur die oben gewählten Entitäten, sonst nichts. Gelernte Werte der anderen bleiben erhalten und sind wieder da, wenn du das ausschaltest."
+        },
+        "sections": {
+          "watchdog": {
+            "name": "Grundlastwächter",
+            "description": "Lernt, was das Haus nachts zieht, und bemerkt Verbraucher ohne Schalter in Home Assistant, die durchlaufen (Heizlüfter, Kellerlicht). Braucht den echten Verbrauch: Mit PV-Anlage oder Batterie Verbrauchssensoren wählen, nicht den Netzbezug.",
+            "data": {
+              "enabled": "Grundlast überwachen",
+              "threshold": "Melden ab so viel über der Grundlast",
+              "duration": "Mindestens so lange",
+              "night_start": "Nacht beginnt",
+              "night_end": "Nacht endet",
+              "morning_time": "Zusammenfassung morgens um",
+              "evening_time": "Abendprüfung um"
+            },
+            "data_description": {
+              "duration": "Geräte mit Pausen, zum Beispiel Kühlschränke, gelten nicht als durchlaufend.",
+              "morning_time": "Wie die Nacht war, jeden Tag um diese Zeit. Nachts kommt keine Meldung.",
+              "evening_time": "Meldet sich nur, wenn das Haus deutlich mehr verbraucht als sonst um diese Zeit."
+            }
+          }
         }
       },
       "parents": {
@@ -104,7 +124,8 @@
       "must_be_positive": "Wert muss größer als null sein.",
       "window_smaller_than_delay": "Das saubere Fenster sollte mindestens so groß wie die Messverzögerung sein.",
       "sensor_wrong_unit": "Der Sensor muss die Leistung in W oder kW melden.",
-      "sub_meter_is_mains": "Ein Unterzähler kann nicht gleichzeitig Sensor des Hauszählers sein."
+      "sub_meter_is_mains": "Ein Unterzähler kann nicht gleichzeitig Sensor des Hauszählers sein.",
+      "night_is_empty": "Beginn und Ende der Nacht müssen verschieden sein."
     }
   },
   "selector": {

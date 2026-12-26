@@ -90,6 +90,26 @@
           "switch_integrations": "Empty: switches of every integration. Pick only integrations that switch real loads (Shelly, ZHA, ...), not services like AdGuard or Pi-hole.",
           "included_entities": "Tracked whatever the filters above say, e.g. a single switch of an integration you did not pick.",
           "only_included": "Start small: WattHound tracks only the entities picked above and nothing else. Learned values of the others are kept and come back when you turn this off."
+        },
+        "sections": {
+          "watchdog": {
+            "name": "Base load watchdog",
+            "description": "Learns what the house draws at night and notices loads left running that have no switch in Home Assistant (heater, basement light). Needs your real consumption: with a PV system or battery, choose consumption sensors, not grid import.",
+            "data": {
+              "enabled": "Watch the base load",
+              "threshold": "Report from this much above the base load",
+              "duration": "For at least",
+              "night_start": "Night starts",
+              "night_end": "Night ends",
+              "morning_time": "Morning summary at",
+              "evening_time": "Evening check at"
+            },
+            "data_description": {
+              "duration": "Short pauses, like those of a fridge, do not count as left running.",
+              "morning_time": "How the night was, every day at this time. Nothing is reported during the night.",
+              "evening_time": "Reports only if the house uses clearly more than usual at this time."
+            }
+          }
         }
       },
       "parents": {
@@ -104,7 +124,8 @@
       "must_be_positive": "Value must be greater than zero.",
       "window_smaller_than_delay": "Clean window should be at least as large as the measure delay.",
       "sensor_wrong_unit": "Sensor must report power in W or kW.",
-      "sub_meter_is_mains": "A sub-meter cannot also be a house meter sensor."
+      "sub_meter_is_mains": "A sub-meter cannot also be a house meter sensor.",
+      "night_is_empty": "Night start and end must differ."
     }
   },
   "selector": {

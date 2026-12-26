@@ -24,6 +24,14 @@ CONF_CAL_LEVELS = "calibration_levels"
 CAL_LEVELS_FULL = "full"  # dimmable lights: 100 % only
 CAL_LEVELS_ALL = "all"  # dimmable lights: every brightness range
 CONF_PARENTS = "sub_meter_parents"
+CONF_WATCHDOG = "watchdog"  # section of the options, holds the CONF_WD_ keys
+CONF_WD_ENABLED = "enabled"
+CONF_WD_THRESHOLD = "threshold"
+CONF_WD_DURATION = "duration"
+CONF_WD_NIGHT_START = "night_start"
+CONF_WD_NIGHT_END = "night_end"
+CONF_WD_MORNING = "morning_time"
+CONF_WD_EVENING = "evening_time"
 
 # Defaults – tuned for a Shelly 3EM reporting every ~2s
 DEFAULT_MEASURE_DELAY = 4       # seconds to wait before sampling after a switch event
@@ -114,6 +122,32 @@ NOISE_MIN_SAMPLES = 30  # one per minute without switch actions
 NOISE_MAX_SAMPLES = 240
 UNREST_MIN_W = 3.0  # movement before a switch action below this never matters
 UNREST_SHARE = 0.1  # ... nor below this share of the measured change
+
+# Base load watchdog (see watchdog.py)
+WD_DEFAULTS = {
+    CONF_WD_ENABLED: True,
+    CONF_WD_THRESHOLD: 100,  # W above the base load
+    CONF_WD_DURATION: 60,  # minutes
+    CONF_WD_NIGHT_START: "23:00:00",
+    CONF_WD_NIGHT_END: "05:00:00",
+    CONF_WD_MORNING: "07:00:00",
+    CONF_WD_EVENING: "22:00:00",
+}
+EVENT_BASE_LOAD_HIGH = f"{DOMAIN}_base_load_high"
+EVENT_NIGHT_SUMMARY = f"{DOMAIN}_night_summary"
+EVENT_EVENING_HIGH = f"{DOMAIN}_evening_high"
+WD_LOW_QUANTILE = 0.1  # low value: 10 % of the minutes are at or below it
+WD_LEARN_MINUTES = 180  # the last hours of the night give the base load
+WD_NIGHTS = 14  # base load = median of this many nights
+WD_MIN_NIGHTS = 3
+WD_EVENING_MINUTES = 30  # evening value: median of the half hour before
+WD_EVENINGS = 28
+WD_MIN_EVENINGS = 5
+WD_EVENING_QUANTILE = 0.9  # "high" also means: above 90 % of the past evenings
+WD_COVERAGE = 0.8  # share of the minutes that need a value
+WD_END_SHARE = 0.7  # over once the excess is below this share of the threshold
+WD_POINT_SHARE = 0.6  # a point is named if it shows this share of the excess
+WD_STALE_MINUTES = 15  # no report of any mains sensor for this long: stuck
 
 # Timing check (reads the recorder history, suggests, never changes anything)
 TIMING_DAYS = 10  # recorder keeps raw states 10 days by default

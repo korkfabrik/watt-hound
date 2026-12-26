@@ -25,6 +25,7 @@ from homeassistant.config_entries import (
     OptionsFlow,
 )
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.data_entry_flow import section
 from homeassistant.helpers import entity_registry as er, selector
 from homeassistant.loader import Integration, async_get_integrations
 
@@ -51,12 +52,21 @@ from .const import (
     CONF_TRACK_LIGHTS,
     CONF_TRACK_SWITCHES,
     CONF_VALIDATE_METERED,
+    CONF_WATCHDOG,
+    CONF_WD_DURATION,
+    CONF_WD_ENABLED,
+    CONF_WD_EVENING,
+    CONF_WD_MORNING,
+    CONF_WD_NIGHT_END,
+    CONF_WD_NIGHT_START,
+    CONF_WD_THRESHOLD,
     DEFAULT_CLEAN_WINDOW,
     DEFAULT_HISTORY_DAYS,
     DEFAULT_MAX_SAMPLES,
     DEFAULT_MEASURE_DELAY,
     DEFAULT_MIN_SAMPLES,
     DOMAIN,
+    WD_DEFAULTS,
     power_sensors,
 )
 
@@ -158,6 +168,42 @@ async def _tracking_schema(hass: HomeAssistant, cur: dict[str, Any]) -> dict:
         ),
     })
     return schema
+
+
+def _watchdog_schema(cur: dict[str, Any]) -> dict:
+    """Collapsed section with the settings of the base load watchdog."""
+    values = {**WD_DEFAULTS, **(cur.get(CONF_WATCHDOG) or {})}
+
+    def box(low: int, high: int, unit: str) -> selector.NumberSelector:
+        return selector.NumberSelector(
+            selector.NumberSelectorConfig(
+                min=low, max=high, step=1, unit_of_measurement=unit,
+                mode=selector.NumberSelectorMode.BOX,
+            )
+        )
+
+    fields = {
+        CONF_WD_ENABLED: selector.BooleanSelector(),
+        CONF_WD_THRESHOLD: box(10, 5000, "W"),
+        CONF_WD_DURATION: box(15, 240, "min"),
+        CONF_WD_NIGHT_START: selector.TimeSelector(),
+        CONF_WD_NIGHT_END: selector.TimeSelector(),
+        CONF_WD_MORNING: selector.TimeSelector(),
+        CONF_WD_EVENING: selector.TimeSelector(),
+    }
+    return {
+        vol.Optional(CONF_WATCHDOG, default={}): section(
+            vol.Schema({vol.Required(k, default=values[k]): sel for k, sel in fields.items()}),
+            {"collapsed": True},
+        )
+    }
+
+
+def _validate_watchdog(user_input: dict[str, Any]) -> dict[str, str]:
+    cfg = user_input.get(CONF_WATCHDOG) or {}
+    if cfg and cfg[CONF_WD_NIGHT_START] == cfg[CONF_WD_NIGHT_END]:
+        return {"base": "night_is_empty"}
+    return {}
 
 
 def _normalise(user_input: dict[str, Any]) -> dict[str, Any]:
@@ -311,6 +357,7 @@ class PowerLearnerOptionsFlow(OptionsFlow):
             errors = _validate_power_sensors(self.hass, power_sensors(user_input))
             errors.update(_validate_timing(user_input))
             errors.update(_validate_sub_meters(self.hass, user_input))
+            errors.update(_validate_watchdog(user_input))
             if not errors:
                 self._input = user_input
                 if user_input.get(CONF_SUB_METERS):
@@ -367,6 +414,7 @@ class PowerLearnerOptionsFlow(OptionsFlow):
                         mode=selector.NumberSelectorMode.BOX,
                     )
                 ),
+                **_watchdog_schema(current),
             }
         )
         return self.async_show_form(

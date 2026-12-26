@@ -39,6 +39,11 @@
 - Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
 - Learning from history uses the same rules
 
+## Done in 0.11.0
+- Base load watchdog: base load from the last 14 nights (unexplained power, recorder history as a start), binary sensor and event for loads left running at night, with the measuring point
+- Morning summary (7:00) and evening check (22:00, whole house consumption against the last 28 evenings) as notification and event; all times and limits in the options
+- Slow drift of the base load: visible in the long-term statistics of `sensor.watthound_base_load`, no message yet
+
 ## Done in 0.10.0
 - Untracked lights/switches count as disturbance (not: unselected integrations, config, hidden)
 - Metered devices with a switch disturb when their power moves. Not subtracted as first planned: house meter and plug report seconds apart (3EM 2–6 s), so subtracting would add jumps, and their phase is unknown
@@ -83,19 +88,7 @@
 - No network or cloud access, no telemetry, everything stays local (`iot_class: calculated`, no requirements)
 - README note: estimated values, not for billing and not a protective function
 
-## Next – Base load watchdog
-- Goal: catch devices without a switch in HA that were left running at night (heater, basement light) and show slow drift of the base load over months
-- Signal: Unexplained Power, so learned lights that are on are already subtracted. Per measuring point if available, so the message says where ("L2 about 120 W above base load since 01:30")
-- Needs consumption, not grid import: with a battery the inverter regulates night loads away, grid import stays near 0. README: how to build consumption per phase (grid import per phase + inverter output per phase, or the inverter's own load sensors) and that slow sensors (e.g. 30–60 s polling) are fine for the watchdog but not for learning lights
-- Learn: every night 2–5 am the low value (10 % quantile) of Unexplained Power; base load = median of the last 2–4 weeks. Bootstrap from recorder history (read only). Sensor `sensor.watthound_base_load`, per point as attributes
-- Watch only at night (default 23–5 am, adjustable). Compare the low value of the last hour (10 % quantile) with the base load: fridge/freezer compressor cycles and defrosting fall back to base load in their pauses and do not trigger, a load running through does
-- Threshold e.g. +100 W for 1 h (both adjustable) → `binary_sensor` (problem), `watt_hound_base_load_high` event
-- Notifications, no alarm at night:
-  - Morning summary: was the night normal, or how much above base load, on which point, from when to when
-  - 22:00 info: is consumption unusually high right now compared to a typical evening (e.g. median of the last weeks at that time), so things can be switched off before bed
-- Meter unavailable or implausible: pause, no false message (see safety principles)
-
-## Then – More device types
+## Next – More device types
 - `fan` (speeds, handled like brightness ranges)
 - `media_player` (TV on vs. standby)
 - `humidifier`, `input_boolean` (for sockets without metering)

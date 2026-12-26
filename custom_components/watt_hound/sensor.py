@@ -21,6 +21,7 @@ Per tracked light/switch entity:
 Per config entry (device "WattHound"):
   - Unexplained Power: house power minus the learned power of all devices that
                        are on.
+  - Base Load:         what the house draws at night when nothing is left on.
 """
 from __future__ import annotations
 
@@ -119,6 +120,13 @@ async def async_setup_entry(
     overview: list[SensorEntity] = [UnexplainedPowerSensor(coordinator, entry)]
     if coordinator.validate_metered:
         overview.append(AccuracySensor(coordinator, entry))
+    if coordinator.watchdog.enabled:
+        overview.append(BaseLoadSensor(coordinator, entry))
+    else:
+        ent_reg = er.async_get(hass)
+        unique_id = f"{entry.entry_id}_base_load"
+        if entity_id := ent_reg.async_get_entity_id("sensor", DOMAIN, unique_id):
+            ent_reg.async_remove(entity_id)
     async_add_entities(overview)
     _refresh()
 
@@ -531,6 +539,52 @@ class UnexplainedPowerSensor(SensorEntity):
                 self._coordinator.point_name(p): None if n is None else round(n, 1)
                 for p in self._coordinator.points
                 for n in (self._coordinator.noise_of([p]),)
+            },
+        }
+
+
+class BaseLoadSensor(SensorEntity):
+    """Usual low value of the unexplained power at night (see watchdog.py)."""
+
+    _attr_has_entity_name = True
+    _attr_name = "Base Load"
+    _attr_icon = "mdi:weather-night"
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_suggested_display_precision = 0
+    _attr_should_poll = False
+
+    def __init__(self, coordinator: PowerLearnerCoordinator, entry: ConfigEntry) -> None:
+        self._coordinator = coordinator
+        self._watchdog = coordinator.watchdog
+        self._attr_unique_id = f"{entry.entry_id}_base_load"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="WattHound",
+            manufacturer="WattHound",
+            model="Household overview",
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self._watchdog.register_callback(self.async_write_ha_state))
+
+    @property
+    def native_value(self) -> Optional[float]:
+        base = self._watchdog.base
+        return None if base is None else round(base["total"], 1)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        base = self._watchdog.base or {}
+        nights = self._watchdog.nights
+        return {
+            "nights": len(nights),
+            "last_night": nights[-1]["values"]["total"] if nights else None,
+            "by_point": {
+                self._coordinator.point_name(p): round(base[p], 1)
+                for p in self._coordinator.points if p in base
             },
         }
 
