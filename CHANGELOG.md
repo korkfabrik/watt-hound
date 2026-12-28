@@ -4,6 +4,9 @@ Short notes per version, shown as release notes in the Marketplace. Each
 release takes its section from here (the Validate workflow checks that the
 version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
 
+## 0.11.1
+- Fix: the settings of the base load watchdog were empty when opening *Configure*, although they were saved. The section now shows the saved values (or the defaults) and is open from the start.
+
 ## 0.11.0
 - Base load watchdog: learns what the house draws at night and notices loads left running that have no switch in Home Assistant, including the phase or sub-meter they are on.
 - Every morning at 7:00 a summary of the night, at 22:00 a hint if consumption is unusually high. No messages at night. Both also come as events, e.g. for your phone.

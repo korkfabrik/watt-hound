@@ -1,11 +1,13 @@
 """Base load watchdog: loads left running at night, morning and evening reports."""
 from datetime import datetime, timedelta
 
+import probatio as vol
 import pytest
 from homeassistant.components.persistent_notification.helpers import (
     _async_get_or_create_notifications,
 )
 from homeassistant.core import HomeAssistant
+from homeassistant.helpers import config_validation as cv
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -13,7 +15,12 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
-from custom_components.watt_hound.const import CONF_POWER_SENSOR, CONF_WATCHDOG, DOMAIN
+from custom_components.watt_hound.const import (
+    CONF_POWER_SENSOR,
+    CONF_WATCHDOG,
+    DOMAIN,
+    WD_DEFAULTS,
+)
 from custom_components.watt_hound.measure import Topology
 from custom_components.watt_hound.watchdog import TOTAL, split, where
 from tests.test_integration import CONFIG, METER, PHASES, W, _setup_learned
@@ -199,6 +206,42 @@ async def test_turned_off_in_the_options(hass: HomeAssistant, freezer, hass_stor
     await hass.async_block_till_done()
     assert entry.options[CONF_WATCHDOG]["enabled"] is False
     assert entry.options[CONF_WATCHDOG]["threshold"] == 150
+
+
+def _form_data(fields: list[dict]) -> dict:
+    """What the frontend fills in: the default of a section beats its fields."""
+    data = {}
+    for field in fields:
+        if "default" in field:
+            data[field["name"]] = field["default"]
+        elif field.get("type") == "expandable":
+            data[field["name"]] = _form_data(field["schema"])
+    return data
+
+
+async def test_form_shows_defaults_then_saved_values(
+    hass: HomeAssistant, freezer, hass_storage
+) -> None:
+    async def shown() -> dict:
+        flow = await hass.config_entries.options.async_init(entry.entry_id)
+        fields = vol.to_field_list(
+            flow["data_schema"], custom_serializer=cv.custom_serializer
+        )
+        hass.config_entries.options.async_abort(flow["flow_id"])
+        return _form_data(fields)
+
+    entry = await _start(hass, freezer, _local(9, 12))
+    data = await shown()
+    assert data[CONF_WATCHDOG] == WD_DEFAULTS
+
+    mine = {**WD_DEFAULTS, "threshold": 50, "night_end": "06:00:00", "morning_time": "07:30:00"}
+    flow = await hass.config_entries.options.async_init(entry.entry_id)
+    await hass.config_entries.options.async_configure(
+        flow["flow_id"], {**data, CONF_WATCHDOG: mine}
+    )
+    await hass.async_block_till_done()
+    assert (await shown())[CONF_WATCHDOG] == mine
+    assert hass.data[DOMAIN][entry.entry_id].watchdog.threshold == 50
 
 
 def test_night_when_the_clocks_change(hass: HomeAssistant) -> None:

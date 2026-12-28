@@ -171,8 +171,13 @@ async def _tracking_schema(hass: HomeAssistant, cur: dict[str, Any]) -> dict:
 
 
 def _watchdog_schema(cur: dict[str, Any]) -> dict:
-    """Collapsed section with the settings of the base load watchdog."""
-    values = {**WD_DEFAULTS, **(cur.get(CONF_WATCHDOG) or {})}
+    """Section with the settings of the base load watchdog.
+
+    The section needs all values as its own default: the frontend takes that
+    one and then ignores the defaults of the fields inside.
+    """
+    stored = {**WD_DEFAULTS, **(cur.get(CONF_WATCHDOG) or {})}
+    values = {k: stored[k] for k in WD_DEFAULTS}
 
     def box(low: int, high: int, unit: str) -> selector.NumberSelector:
         return selector.NumberSelector(
@@ -192,9 +197,9 @@ def _watchdog_schema(cur: dict[str, Any]) -> dict:
         CONF_WD_EVENING: selector.TimeSelector(),
     }
     return {
-        vol.Optional(CONF_WATCHDOG, default={}): section(
+        vol.Optional(CONF_WATCHDOG, default=values): section(
             vol.Schema({vol.Required(k, default=values[k]): sel for k, sel in fields.items()}),
-            {"collapsed": True},
+            {"collapsed": False},
         )
     }
 
