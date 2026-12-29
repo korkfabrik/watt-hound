@@ -141,7 +141,7 @@ class CalibrateButton(ButtonEntity):
         )
 
     async def async_press(self) -> None:
-        self._coordinator.calibration.press(self._tracked_entity_id)
+        await self._coordinator.calibration.async_press(self._tracked_entity_id, self._context)
 
 
 class ResetButton(ButtonEntity):

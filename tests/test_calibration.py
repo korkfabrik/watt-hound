@@ -2,12 +2,15 @@
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
 from homeassistant.components.persistent_notification.helpers import (
     _async_get_or_create_notifications,
 )
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context, HomeAssistant, ServiceCall, callback
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers.event import async_call_later
+from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 from pytest_homeassistant_custom_component.common import (
     MockConfigEntry,
@@ -15,6 +18,7 @@ from pytest_homeassistant_custom_component.common import (
     async_fire_time_changed,
 )
 
+from custom_components.watt_hound import calibration
 from custom_components.watt_hound.calibration import plan_steps
 from custom_components.watt_hound.const import (
     CAL_LEVELS_ALL,
@@ -46,6 +50,8 @@ class FakeHome:
         self.base = 200.0
         self.lag = 0.0  # s until the meter reports
         self.frozen = False  # meter stops reporting
+        self.dead: set[str] = set()  # lights that do not react
+        self.failing: set[str] = set()  # entities whose service call fails
         for domain in ("light", "automation"):
             for service in ("turn_on", "turn_off"):
                 hass.services.async_register(domain, service, self._handle)
@@ -55,6 +61,10 @@ class FakeHome:
         entities = call.data["entity_id"]
         for entity_id in [entities] if isinstance(entities, str) else entities:
             state = self.hass.states.get(entity_id)
+            if state is None or state.state == "unavailable" or entity_id in self.dead:
+                continue  # like Home Assistant: skipped without an error
+            if entity_id in self.failing:
+                raise HomeAssistantError("no answer")
             attrs = dict(state.attributes)
             on = call.service == "turn_on"
             if on and "brightness_pct" in call.data:
@@ -117,6 +127,12 @@ async def _setup(hass, hass_storage, config=CAL_CONFIG, partners=True):
     return home, entry
 
 
+async def _start(hass, button):
+    """Both presses by hand."""
+    await _press(hass, button)
+    await _press(hass, button)
+
+
 def _message(hass) -> str:
     note = _async_get_or_create_notifications(hass).get("watt_hound_calibration")
     return "" if note is None else note["message"]
@@ -126,8 +142,23 @@ def _calibration(hass, entry):
     return hass.data[DOMAIN][entry.entry_id].calibration
 
 
-async def _press(hass, entity_id):
-    await hass.services.async_call("button", "press", {"entity_id": entity_id}, blocking=True)
+async def _user(hass, name="Someone", system=False) -> str:
+    """Id of a Home Assistant user, created on first use."""
+    for user in await hass.auth.async_get_users():
+        if user.name == name:
+            return user.id
+    if system:
+        return (await hass.auth.async_create_system_user(
+            name, group_ids=["system-admin"])).id
+    return (await hass.auth.async_create_user(name)).id
+
+
+async def _press(hass, entity_id, context=None):
+    """A press by hand (own context with a user), or with the given context."""
+    context = context or Context(user_id=await _user(hass))
+    await hass.services.async_call(
+        "button", "press", {"entity_id": entity_id}, blocking=True, context=context
+    )
     await hass.async_block_till_done()
 
 
@@ -326,6 +357,331 @@ async def test_restore_after_restart(hass: HomeAssistant, hass_storage) -> None:
     assert hass.states.get(SYNC).state == "on"
     assert "interrupted by a restart" in _message(hass)
     assert hass_storage.get("watt_hound.calibration.cal") is None
+
+
+def _interrupted(hass_storage, entities, automations=()) -> None:
+    """What a run cut short by a restart leaves behind."""
+    hass_storage["watt_hound.calibration.cal"] = {
+        "version": 1, "minor_version": 1, "key": "watt_hound.calibration.cal",
+        "data": {"entities": entities, "automations": list(automations)},
+    }
+
+
+HALL_BEFORE = {"state": "on", "attributes": {
+    "brightness": 100, "color_mode": "color_temp", "color_temp_kelvin": 3000}}
+
+
+async def test_restart_light_unreachable(hass: HomeAssistant, hass_storage) -> None:
+    """A light unreachable after the restart is restored once it is back."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    _interrupted(hass_storage, {
+        HALL: HALL_BEFORE, WARDROBE: {"state": "off", "attributes": {}},
+    }, [SYNC])
+    hall = dict(hass.states.get(HALL).attributes)
+    hass.states.async_set(HALL, "unavailable", {"friendly_name": "Hall"})
+    hass.states.async_set(WARDROBE, "unavailable", {"friendly_name": "Wardrobe"})
+    hass.states.async_set(SYNC, "off", {"friendly_name": "Sync entrance"})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    # Only the automation could be restored, the lights are kept
+    assert [c.data["entity_id"] for c in home.calls] == [SYNC]
+    assert "were restored" not in _message(hass)
+    assert "Hall, Wardrobe" in _message(hass) and "not reachable" in _message(hass)
+    saved = hass_storage["watt_hound.calibration.cal"]["data"]
+    assert saved == {"entities": {
+        HALL: HALL_BEFORE, WARDROBE: {"state": "off", "attributes": {}}}, "automations": []}
+
+    hass.states.async_set(HALL, "off", hall)  # as the run left it
+    await hass.async_block_till_done()
+    assert hass.states.get(HALL).state == "on"
+    assert hass.states.get(HALL).attributes["brightness"] == 100
+    assert set(hass_storage["watt_hound.calibration.cal"]["data"]["entities"]) == {WARDROBE}
+
+    hass.states.async_set(WARDROBE, "on", {"friendly_name": "Wardrobe"})
+    await hass.async_block_till_done()
+    assert hass.states.get(WARDROBE).state == "off"
+    assert hass_storage.get("watt_hound.calibration.cal") is None
+    assert "Everything is back as before" in _message(hass)
+
+    # Done: the next outage is none of WattHound's business
+    calls = len(home.calls)
+    hass.states.async_set(WARDROBE, "unavailable")
+    hass.states.async_set(WARDROBE, "on", {"friendly_name": "Wardrobe"})
+    await hass.async_block_till_done()
+    assert len(home.calls) == calls
+
+
+async def test_service_call_fails_on_restore(hass: HomeAssistant, hass_storage, freezer) -> None:
+    """A light that cannot be restored: reported, kept, retried on the next start."""
+    home, entry = await _setup(hass, hass_storage)
+    cal = _calibration(hass, entry)
+    await _start(hass, "button.hall_calibrate")
+    await _run(hass, freezer, cal, until=lambda: cal.current == HALL)
+    home.failing = {HALL}
+    await _press(hass, "button.watthound_stop_calibration")
+    await _run(hass, freezer, cal)
+
+    assert "Not everything could be restored, see the log" in _message(hass)
+    assert "Everything is back" not in _message(hass)
+    assert hass.states.get(SYNC).state == "on"  # the rest is restored all the same
+    saved = hass_storage["watt_hound.calibration.cal"]["data"]
+    assert list(saved["entities"]) == [HALL]
+    assert saved["entities"][HALL]["attributes"]["brightness"] == 128
+
+    home.failing = set()
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert hass.states.get(HALL).state == "on"
+    assert hass.states.get(HALL).attributes["brightness"] == 128
+    assert "Everything is back as before" in _message(hass)
+    assert hass_storage.get("watt_hound.calibration.cal") is None
+
+
+async def test_automation_fails_on_restore(hass: HomeAssistant, hass_storage, freezer) -> None:
+    home, entry = await _setup(hass, hass_storage)
+    cal = _calibration(hass, entry)
+    await _start(hass, "button.hall_calibrate")
+    await _run(hass, freezer, cal, until=lambda: cal.current == HALL)
+    home.failing = {SYNC}
+    await _press(hass, "button.watthound_stop_calibration")
+    await _run(hass, freezer, cal)
+    assert "Not everything could be restored" in _message(hass)
+    assert hass.states.get(HALL).attributes["brightness"] == 128
+    assert hass_storage["watt_hound.calibration.cal"]["data"] == {
+        "entities": {}, "automations": [SYNC]}
+
+
+async def test_light_drops_out_during_run(hass: HomeAssistant, hass_storage, freezer) -> None:
+    """The run stops; the light gets its state back once it is reachable."""
+    home, entry = await _setup(hass, hass_storage)
+    cal = _calibration(hass, entry)
+    await _start(hass, "button.hall_calibrate")
+    await _run(hass, freezer, cal, until=lambda: cal.current == HALL and home.power(HALL) == 40)
+    attrs = dict(hass.states.get(HALL).attributes)
+    hass.states.async_set(HALL, "unavailable", {"friendly_name": "Hall"})
+    await hass.async_block_till_done()
+    await _run(hass, freezer, cal)
+
+    message = _message(hass)
+    assert "Calibration stopped: Hall became unavailable" in message
+    assert "Not restored yet, not reachable: Hall." in message
+    assert "Everything is back" not in message
+    assert hass.states.get(SYNC).state == "on"
+    assert list(hass_storage["watt_hound.calibration.cal"]["data"]["entities"]) == [HALL]
+
+    # Meanwhile the other light is calibrated: the hall light stays saved
+    await _start(hass, "button.wardrobe_calibrate")
+    assert "Hall is not available" in _message(hass)  # synced partner
+    hass.states.async_set(HALL, "on", attrs)
+    await hass.async_block_till_done()
+    assert hass.states.get(HALL).attributes["brightness"] == 128
+    assert hass_storage.get("watt_hound.calibration.cal") is None
+
+
+async def test_light_returns_while_others_are_restored(
+    hass: HomeAssistant, hass_storage, freezer
+) -> None:
+    """Back between its own turn and the end of the restore: not missed."""
+    home, entry = await _setup(hass, hass_storage)
+    cal = _calibration(hass, entry)
+    hass.states.async_set(WARDROBE, "on", {"friendly_name": "Wardrobe"})
+    await _start(hass, "button.hall_calibrate")
+    await _run(hass, freezer, cal, until=lambda: cal.current == WARDROBE and home.power(WARDROBE))
+    hall = {**hass.states.get(HALL).attributes}
+    hass.states.async_set(HALL, "unavailable", {"friendly_name": "Hall"})
+    await hass.async_block_till_done()
+    assert cal.running  # the wardrobe light still waits for its minimum pause
+    hass.states.async_set(HALL, "off", hall)
+    await _run(hass, freezer, cal)
+    await hass.async_block_till_done()
+    assert hass.states.get(HALL).state == "on"
+    assert hass.states.get(HALL).attributes["brightness"] == 128
+    assert hass_storage.get("watt_hound.calibration.cal") is None
+
+
+async def test_returned_light_waits_for_running_calibration(
+    hass: HomeAssistant, hass_storage, freezer
+) -> None:
+    """Another light runs: the saved one survives it and is restored afterwards."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    _interrupted(hass_storage, {HALL: HALL_BEFORE})
+    hall = dict(hass.states.get(HALL).attributes)
+    hass.states.async_set(HALL, "unavailable", {"friendly_name": "Hall"})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    cal = _calibration(hass, entry)
+    await _start(hass, "button.wardrobe_calibrate")
+    assert set(hass_storage["watt_hound.calibration.cal"]["data"]["entities"]) == {HALL, WARDROBE}
+
+    hass.states.async_set(HALL, "off", hall)
+    await hass.async_block_till_done()
+    assert cal.running
+    assert all(c.data["entity_id"] != HALL for c in home.calls)
+    await _run(hass, freezer, cal)
+    await hass.async_block_till_done()
+    assert hass.states.get(HALL).attributes["brightness"] == 100
+    assert hass_storage.get("watt_hound.calibration.cal") is None
+
+
+async def test_light_does_not_react(hass: HomeAssistant, hass_storage, freezer) -> None:
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    cal = _calibration(hass, entry)
+    await _start(hass, "button.wardrobe_calibrate")
+    await _run(hass, freezer, cal, until=lambda: hass.states.get(WARDROBE).state == "on")
+    home.dead = {WARDROBE}  # stays on
+    await _run(hass, freezer, cal)
+    assert "Calibration stopped: Wardrobe did not switch as asked" in _message(hass)
+    assert "Wardrobe: 0 measurements" in _message(hass)
+    assert hass.states.get(SYNC).state == "on"
+
+
+async def test_time_limit(hass: HomeAssistant, hass_storage, freezer, monkeypatch) -> None:
+    home, entry = await _setup(hass, hass_storage)
+    cal = _calibration(hass, entry)
+    await _press(hass, "button.hall_calibrate")
+    monkeypatch.setattr(calibration, "CAL_TIME_LIMIT", 100)
+    started = dt_util.utcnow()
+    await _press(hass, "button.hall_calibrate")
+    await _run(hass, freezer, cal)
+    assert "Calibration stopped: the time limit was reached" in _message(hass)
+    # Checked between two waits, the longest is the warm-up
+    ran = (dt_util.utcnow() - started).total_seconds()
+    assert 100 < ran <= 100 + calibration.CAL_WARMUP + 10
+    assert hass.states.get(HALL).attributes["brightness"] == 128
+    assert hass.states.get(SYNC).state == "on"
+
+
+async def test_switch_limit(hass: HomeAssistant, hass_storage, freezer, monkeypatch) -> None:
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    cal = _calibration(hass, entry)
+    await _press(hass, "button.wardrobe_calibrate")
+    monkeypatch.setattr(calibration, "CAL_MAX_SWITCHES", 3)
+    await _press(hass, "button.wardrobe_calibrate")
+    await _run(hass, freezer, cal)
+    assert "Calibration stopped: too many switch actions" in _message(hass)
+    switched = [c.service for c in home.calls if c.data["entity_id"] == WARDROBE]
+    assert switched == ["turn_on", "turn_off", "turn_on", "turn_off"]  # 3 and the restore
+
+
+async def test_plan_limits(hass: HomeAssistant, hass_storage, monkeypatch) -> None:
+    """Exactly at the limit is fine, one more is refused."""
+    home, entry = await _setup(hass, hass_storage)
+    cal = _calibration(hass, entry)
+    plan = cal.make_plan(HALL)
+    assert plan.entities == [HALL, WARDROBE]
+    for limit, value in (("CAL_MAX_SWITCHES", plan.switches), ("CAL_TIME_LIMIT", plan.seconds)):
+        with monkeypatch.context() as patch:
+            patch.setattr(calibration, limit, value)
+            assert not isinstance(cal.make_plan(HALL), str)
+            patch.setattr(calibration, limit, value - 1)
+            assert "Too many lights for one run" in cal.make_plan(HALL)
+    monkeypatch.setattr(calibration, "CAL_MAX_ENTITIES", 1)
+    assert cal.make_plan(HALL).entities == [HALL]
+
+
+async def test_calibration_not_possible(hass: HomeAssistant, hass_storage) -> None:
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    cal = _calibration(hass, entry)
+    assert "not enabled for calibration" in cal.make_plan("light.other")
+    hass.states.async_set(METER, "unavailable")
+    await _press(hass, "button.hall_calibrate")
+    assert "Calibration not possible: The power sensor has no value" in _message(hass)
+    home.update_meter()
+
+    # The light drops out between the two presses
+    await _press(hass, "button.wardrobe_calibrate")
+    hass.states.async_set(WARDROBE, "unavailable", {"friendly_name": "Wardrobe"})
+    await _press(hass, "button.wardrobe_calibrate")
+    assert "Calibration not possible: Wardrobe is not available" in _message(hass)
+    assert not cal.running
+    assert home.calls == []
+
+
+# ---------------------------------------------------------------------------
+# Started by hand only
+# ---------------------------------------------------------------------------
+
+
+async def test_automation_cannot_start(hass: HomeAssistant, hass_storage) -> None:
+    """A real automation presses twice: nothing starts, also not with *Run*."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    hass.services.async_remove("automation", "turn_on")
+    hass.services.async_remove("automation", "turn_off")
+    press = {"action": "button.press", "target": {"entity_id": "button.hall_calibrate"}}
+    assert await async_setup_component(hass, "automation", {"automation": {
+        "alias": "Presser", "triggers": {"trigger": "event", "event_type": "go"},
+        "actions": [{**press, "continue_on_error": True}] * 2,
+    }})
+    hass.bus.async_fire("go")
+    await hass.async_block_till_done()
+    await hass.services.async_call(
+        "automation", "trigger", {"entity_id": "automation.presser"},
+        blocking=True, context=Context(user_id=await _user(hass)),
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get("automation.presser").attributes["last_triggered"] is not None
+    assert not _calibration(hass, entry).running
+    assert _message(hass) == ""
+    assert home.calls == []
+
+
+async def test_automation_cannot_confirm(hass: HomeAssistant, hass_storage) -> None:
+    """The first press by hand, the second by an automation or an add-on."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    cal = _calibration(hass, entry)
+    await _press(hass, "button.hall_calibrate")
+    for context in (
+        Context(),
+        Context(parent_id=Context().id),
+        Context(user_id=await _user(hass, "Supervisor", system=True)),
+    ):
+        with pytest.raises(ServiceValidationError, match="signed-in user"):
+            await _press(hass, "button.hall_calibrate", context)
+        assert not cal.running
+    # The confirmation by hand still works
+    await _press(hass, "button.hall_calibrate")
+    assert cal.running
+    cal.stop()
+
+
+async def test_script_pressing_twice_does_not_start(hass: HomeAssistant, hass_storage) -> None:
+    """A script started by a user carries the user, but is one action."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    press = {"action": "button.press", "target": {"entity_id": "button.hall_calibrate"}}
+    assert await async_setup_component(hass, "script", {"script": {"twice": {"sequence": [press] * 2}}})
+    await hass.services.async_call(
+        "script", "twice", blocking=True, context=Context(user_id=await _user(hass))
+    )
+    await hass.async_block_till_done()
+    assert "press *Calibrate* on Hall again" in _message(hass)
+    assert not _calibration(hass, entry).running
+    assert home.calls == []
+
+
+async def test_confirmation_expires(hass: HomeAssistant, hass_storage, freezer) -> None:
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    cal = _calibration(hass, entry)
+    await _press(hass, "button.hall_calibrate")
+    freezer.tick(timedelta(seconds=calibration.CAL_CONFIRM_SECONDS + 1))
+    await _press(hass, "button.hall_calibrate")  # the plan again
+    assert not cal.running
+    await _press(hass, "button.wardrobe_calibrate")  # another light: its own plan
+    assert not cal.running
+    assert home.calls == []
+
+
+async def test_press_while_running(hass: HomeAssistant, hass_storage, freezer) -> None:
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    cal = _calibration(hass, entry)
+    await _start(hass, "button.wardrobe_calibrate")
+    await _run(hass, freezer, cal, until=lambda: cal.current == WARDROBE)
+    await _press(hass, "button.hall_calibrate")
+    assert "A calibration is running (Wardrobe)" in _message(hass)
+    await _run(hass, freezer, cal)
+    assert all(c.data["entity_id"] != HALL for c in home.calls)
 
 
 async def test_only_enabled_lights(hass: HomeAssistant, hass_storage) -> None:

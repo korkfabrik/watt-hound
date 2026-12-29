@@ -2,8 +2,10 @@
 Calibration: the only time WattHound switches anything.
 
 Started by hand only: press *Calibrate* on a light's WattHound device, read
-the plan in the notification, press again within CAL_CONFIRM_SECONDS. Nothing
-else in WattHound calls a service (a test checks that).
+the plan in the notification, press again within CAL_CONFIRM_SECONDS. A press
+counts only with a signed-in user behind it; automations are refused, and a
+script pressing twice counts once. Nothing else in WattHound calls a service
+(a test checks that).
 
 A run:
   1. Plan: the light plus the lights it usually switches together with, as far
@@ -23,7 +25,8 @@ A run:
   5. Always, also on abort or error: restore every light's state and switch
      the paused automations back on. Then delete the saved state. If Home
      Assistant stops before that, the saved state is restored on the next
-     start.
+     start. What is not reachable stays saved and is restored as soon as it
+     is back.
 
 Abort: *Stop calibration* on the WattHound device, a light of the run operated
 by anyone else, a light that becomes unavailable or does not react, the meter
@@ -32,6 +35,7 @@ Every switch action is written to the logbook.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections import Counter
 from dataclasses import dataclass, field
@@ -49,7 +53,8 @@ from homeassistant.const import (
     STATE_UNKNOWN,
 )
 from homeassistant.core import Context, Event, HomeAssistant, State, callback
-from homeassistant.helpers.event import async_call_later
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
@@ -169,7 +174,8 @@ class Calibration:
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.calibration.{entry.entry_id}")
         self.running = False
         self.current: str | None = None  # light being calibrated
-        self._pending: tuple[str, Plan, datetime] | None = None
+        # Light, plan, valid until, context of the first press
+        self._pending: tuple[str, Plan, datetime, str] | None = None
         self._abort: str | None = None
         self._waiter = None
         self._meter_wait = False  # wake the waiter on a meter update
@@ -183,6 +189,13 @@ class Calibration:
         self._switches = 0
         self._deadline: datetime | None = None
         self._task = None
+        # Saved states still to restore (light or automation not reachable, or
+        # the service call failed). On disk together with those of a run.
+        self._leftover: dict[str, dict] = {}
+        self._leftover_automations: list[str] = []
+        self._leftover_loaded = False
+        self._unsub_leftover = None
+        self._restore_lock = asyncio.Lock()  # one run or restore at a time
 
     # ------------------------------------------------------------------
     # Configuration
@@ -262,9 +275,24 @@ class Calibration:
             "these lights yourself."
         )
 
-    @callback
-    def press(self, entity_id: str) -> None:
+    async def _by_hand(self, context: Context | None) -> bool:
+        """Pressed by a person: a signed-in Home Assistant user.
+
+        Automations have no user, not even when started with *Run*. Add-ons
+        and the cloud use system users.
+        """
+        if context is None or context.user_id is None or context.parent_id is not None:
+            return False
+        user = await self.hass.auth.async_get_user(context.user_id)
+        return user is not None and not user.system_generated
+
+    async def async_press(self, entity_id: str, context: Context | None) -> None:
         """First press shows the plan, a second one within the time starts it."""
+        if context is None or not await self._by_hand(context):
+            raise ServiceValidationError(
+                "WattHound calibrates only when a signed-in user presses Calibrate, "
+                "not an automation"
+            )
         if self.running:
             self._notify(
                 f"A calibration is running ({self._name(self.current or '')}). "
@@ -273,8 +301,10 @@ class Calibration:
             return
         now = dt_util.utcnow()
         if self._pending is not None:
-            pending_entity, plan, until = self._pending
+            pending_entity, plan, until, first_press = self._pending
             if pending_entity == entity_id and now <= until:
+                if context.id == first_press:
+                    return  # one script pressing twice is not a confirmation
                 self._pending = None
                 self.start(plan)
                 return
@@ -283,7 +313,9 @@ class Calibration:
             self._pending = None
             self._notify(f"Calibration not possible: {plan}")
             return
-        self._pending = (entity_id, plan, now + timedelta(seconds=CAL_CONFIRM_SECONDS))
+        self._pending = (
+            entity_id, plan, now + timedelta(seconds=CAL_CONFIRM_SECONDS), context.id
+        )
         self._notify(
             self._describe(plan)
             + f"\n\n**To start, press *Calibrate* on {self._name(entity_id)} again "
@@ -313,15 +345,35 @@ class Calibration:
         self.stop("WattHound was reloaded")
         if self._task is not None and not self._task.done():
             await self._task
+        if self._unsub_leftover is not None:
+            self._unsub_leftover()
+            self._unsub_leftover = None
 
     # ------------------------------------------------------------------
     # The run
     # ------------------------------------------------------------------
 
     async def _run(self, plan: Plan) -> None:
+        async with self._restore_lock:
+            await self._run_locked(plan)
+
+    async def _run_locked(self, plan: Plan) -> None:
+        await self._load_leftover()
+        for e in plan.entities:  # may have dropped out since the plan
+            state = self.hass.states.get(e)
+            if state is None or state.state not in (STATE_ON, STATE_OFF):
+                self.running = False
+                self._notify(f"Calibration not possible: {self._name(e)} is not available.")
+                return
+        # Lights and automations of this run: their state now is what counts
+        for e in plan.entities:
+            self._leftover.pop(e, None)
+        self._leftover_automations = [
+            a for a in self._leftover_automations if a not in plan.automations
+        ]
         snapshot = {e: _snapshot(self.hass.states.get(e)) for e in plan.entities}
         paused: list[str] = []
-        await self._store.async_save({"entities": snapshot, "automations": plan.automations})
+        await self._save(snapshot, plan.automations)
         self.coordinator.calibrating = set(plan.entities)
         self._switches = 0
         self._deadline = dt_util.utcnow() + timedelta(seconds=CAL_TIME_LIMIT)
@@ -368,9 +420,8 @@ class Calibration:
             unsub_meter()
             self.coordinator.calibrating = set()
             self.current = None
-            restored = await self._restore(snapshot, paused)
-            if restored:
-                await self._store.async_remove()
+            left = await self._restore(snapshot, paused)
+            await self._keep(*left)
             self.running = False
             self._expected.clear()
             self._contexts.clear()
@@ -379,12 +430,10 @@ class Calibration:
         self.coordinator.calibration_done()
         result = "; ".join(self._result(e) for e in plan.entities)
         if reason is None:
-            self._notify(f"Calibration finished. {result}. Everything is back as before.")
+            self._notify(f"Calibration finished. {result}. {self._restored_text(*left)}")
         else:
             self._notify(
-                f"Calibration stopped: {reason}. {result}. "
-                + ("Everything is back as before." if restored
-                   else "**Not everything could be restored, see the log.**")
+                f"Calibration stopped: {reason}. {result}. {self._restored_text(*left)}"
             )
 
     # Why a measurement failed, as shown in the notification
@@ -572,10 +621,21 @@ class Calibration:
             blocking=True, context=context,
         )
 
-    async def _restore(self, snapshot: dict[str, dict], paused: list[str]) -> bool:
-        """Previous state of every light, then the paused automations. Never aborts."""
-        ok = True
-        self._abort = None
+    def _reachable(self, entity_id: str) -> bool:
+        """Home Assistant skips service calls for unavailable entities silently."""
+        state = self.hass.states.get(entity_id)
+        return state is not None and state.state != STATE_UNAVAILABLE
+
+    async def _restore(
+        self, snapshot: dict[str, dict], paused: list[str]
+    ) -> tuple[dict[str, dict], list[str]]:
+        """Previous state of every light, then the paused automations. Never aborts.
+
+        Returns what could not be restored (not reachable or an error).
+        """
+        left: dict[str, dict] = {}
+        left_automations: list[str] = []
+        self._watch({*snapshot, *paused})  # one may come back while others are restored
         for entity_id, snap in snapshot.items():
             try:
                 last = self._last_switch.get(entity_id)
@@ -583,17 +643,108 @@ class Calibration:
                     gap = (dt_util.utcnow() - last).total_seconds()
                     if gap < CAL_MIN_PAUSE:
                         await self._wait(CAL_MIN_PAUSE - gap)
-                await self._restore_one(entity_id, snap)
+                if self._reachable(entity_id):
+                    await self._restore_one(entity_id, snap)
+                if not self._reachable(entity_id):  # also if it dropped out just now
+                    left[entity_id] = snap
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("WattHound could not restore %s", entity_id)
-                ok = False
+                left[entity_id] = snap
         for automation in paused:
             try:
-                await self._call("automation", "turn_on", automation, "calibration over, back on")
+                if self._reachable(automation):
+                    await self._call("automation", "turn_on", automation, "calibration over, back on")
+                else:
+                    left_automations.append(automation)
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("WattHound could not switch %s back on", automation)
-                ok = False
-        return ok
+                left_automations.append(automation)
+        return left, left_automations
+
+    def _restored_text(self, left: dict[str, dict], left_automations: list[str]) -> str:
+        """What the notification says about the previous state."""
+        names = [*left, *left_automations]
+        if not names:
+            return "Everything is back as before."
+        away = [e for e in names if not self._reachable(e)]
+        parts = []
+        if away:
+            parts.append(
+                f"**Not restored yet, not reachable: {', '.join(self._name(e) for e in away)}.** "
+                "The previous state is kept and restored as soon as they are back."
+            )
+        if len(away) < len(names):
+            parts.append("**Not everything could be restored, see the log.**")
+        return " ".join(parts)
+
+    async def _save(self, snapshot: dict[str, dict], automations: list[str]) -> None:
+        """Keep on disk what is to be restored: this run and older leftovers."""
+        entities = {**self._leftover, **snapshot}
+        automations = list(dict.fromkeys([*self._leftover_automations, *automations]))
+        if entities or automations:
+            await self._store.async_save({"entities": entities, "automations": automations})
+        else:
+            await self._store.async_remove()
+
+    async def _load_leftover(self) -> None:
+        """What an earlier run could not restore, or was cut short by a restart."""
+        if self._leftover_loaded:
+            return
+        data = await self._store.async_load() or {}
+        self._leftover = dict(data.get("entities") or {})
+        self._leftover_automations = list(data.get("automations") or [])
+        self._leftover_loaded = True
+
+    async def _keep(self, left: dict[str, dict], left_automations: list[str]) -> None:
+        """Remember what is not restored and try again when it is back."""
+        self._leftover.update(left)
+        self._leftover_automations = list(
+            dict.fromkeys([*self._leftover_automations, *left_automations])
+        )
+        self._watch(set())
+        await self._save({}, [])
+
+    @callback
+    def _watch(self, more: set[str]) -> None:
+        """Notice when something still to restore (and `more`) is reachable again."""
+        if self._unsub_leftover is not None:
+            self._unsub_leftover()
+            self._unsub_leftover = None
+        waiting = {*self._leftover, *self._leftover_automations, *more}
+        if waiting:
+            self._unsub_leftover = async_track_state_change_event(
+                self.hass, waiting, self._leftover_changed
+            )
+
+    @callback
+    def _leftover_changed(self, event: Event) -> None:
+        """Something not restored yet is reachable again."""
+        old, new = event.data["old_state"], event.data["new_state"]
+        if new is None or new.state == STATE_UNAVAILABLE:
+            return
+        if old is not None and old.state != STATE_UNAVAILABLE:
+            return
+        self.entry.async_create_background_task(
+            self.hass, self._restore_returned(event.data["entity_id"]), f"{DOMAIN} restore calibration"
+        )
+
+    async def _restore_returned(self, entity_id: str) -> None:
+        async with self._restore_lock:  # a running calibration finishes first
+            snapshot = {}
+            automations = []
+            if entity_id in self._leftover:
+                snapshot[entity_id] = self._leftover.pop(entity_id)
+            elif entity_id in self._leftover_automations:
+                self._leftover_automations.remove(entity_id)
+                automations.append(entity_id)
+            else:
+                return  # calibrated again meanwhile
+            await self._keep(*await self._restore(snapshot, automations))
+            self._contexts.clear()
+            self._notify(
+                "Restoring the state from before the calibration. "
+                + self._restored_text(self._leftover, self._leftover_automations)
+            )
 
     async def _restore_one(self, entity_id: str, snap: dict) -> None:
         domain = entity_id.split(".", 1)[0]
@@ -601,7 +752,7 @@ class Calibration:
             return
         state = self.hass.states.get(entity_id)
         if snap["state"] != STATE_ON:
-            if state is not None and state.state == STATE_ON:
+            if state is not None and state.state != STATE_OFF:
                 await self._call(domain, "turn_off", entity_id, "previous state restored")
             return
         attrs = snap.get("attributes") or {}
@@ -618,18 +769,19 @@ class Calibration:
 
     async def async_restore_pending(self) -> None:
         """After a restart in the middle of a run: restore first thing."""
-        data = await self._store.async_load()
-        if not data:
-            return
-        _LOGGER.warning("WattHound: calibration was interrupted, restoring the previous state")
-        ok = await self._restore(data.get("entities") or {}, data.get("automations") or [])
-        if ok:
-            await self._store.async_remove()
-        self._notify(
-            "A calibration was interrupted by a restart. "
-            + ("The lights and automations were restored." if ok
-               else "**Not everything could be restored, see the log.**")
-        )
+        async with self._restore_lock:
+            await self._load_leftover()
+            if not self._leftover and not self._leftover_automations:
+                return
+            _LOGGER.warning("WattHound: calibration was interrupted, restoring the previous state")
+            snapshot, automations = self._leftover, self._leftover_automations
+            self._leftover, self._leftover_automations = {}, []
+            left = await self._restore(snapshot, automations)
+            await self._keep(*left)
+            self._contexts.clear()
+            self._notify(
+                "A calibration was interrupted by a restart. " + self._restored_text(*left)
+            )
 
     # ------------------------------------------------------------------
     # Watching the lights of the run
