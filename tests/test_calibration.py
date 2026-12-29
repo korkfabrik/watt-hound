@@ -489,10 +489,15 @@ async def test_light_returns_while_others_are_restored(
     hass.states.async_set(WARDROBE, "on", {"friendly_name": "Wardrobe"})
     await _start(hass, "button.hall_calibrate")
     await _run(hass, freezer, cal, until=lambda: cal.current == WARDROBE and home.power(WARDROBE))
+    # After the warm-up: the hall light needs no pause any more, the wardrobe does
+    await _run(hass, freezer, cal, until=lambda: not home.power(WARDROBE))
     hall = {**hass.states.get(HALL).attributes}
     hass.states.async_set(HALL, "unavailable", {"friendly_name": "Hall"})
     await hass.async_block_till_done()
-    assert cal.running  # the wardrobe light still waits for its minimum pause
+    freezer.tick(timedelta(seconds=1))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done(wait_background_tasks=False)
+    assert cal.running and cal.current is None  # restoring, wardrobe waits for its pause
     hass.states.async_set(HALL, "off", hall)
     await _run(hass, freezer, cal)
     await hass.async_block_till_done()
