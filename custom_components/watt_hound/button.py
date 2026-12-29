@@ -122,7 +122,7 @@ class StopCalibrationButton(ButtonEntity):
 
 
 class CalibrateButton(ButtonEntity):
-    """Calibrate a light (and its synced partners): press twice to start."""
+    """Calibrate a light (and its synced partners): shows the plan to confirm."""
 
     _attr_has_entity_name = True
     _attr_name = "Calibrate"

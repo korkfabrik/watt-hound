@@ -9,7 +9,9 @@
     "@korkfabrik"
   ],
   "config_flow": true,
-  "dependencies": [],
+  "dependencies": [
+    "repairs"
+  ],
   "documentation": "https://github.com/korkfabrik/watt-hound",
   "integration_type": "service",
   "iot_class": "calculated",

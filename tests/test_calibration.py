@@ -6,9 +6,12 @@ import pytest
 from homeassistant.components.persistent_notification.helpers import (
     _async_get_or_create_notifications,
 )
+from homeassistant.components.repairs import repairs_flow_manager
 from homeassistant.const import EVENT_CALL_SERVICE
 from homeassistant.core import Context, HomeAssistant, ServiceCall, callback
+from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
@@ -128,9 +131,28 @@ async def _setup(hass, hass_storage, config=CAL_CONFIG, partners=True):
 
 
 async def _start(hass, button):
-    """Both presses by hand."""
+    """Press by hand and confirm in the dialog."""
     await _press(hass, button)
-    await _press(hass, button)
+    await _confirm(hass)
+
+
+ISSUE = "calibrate_cal"
+
+
+async def _open(hass):
+    """Open the dialog under Repairs."""
+    return await repairs_flow_manager(hass).async_init(DOMAIN, context={"issue_id": ISSUE})
+
+
+async def _confirm(hass, flow=None):
+    """Confirm the plan, if one is waiting."""
+    if flow is None:
+        if ir.async_get(hass).async_get_issue(DOMAIN, ISSUE) is None:
+            return None
+        flow = await _open(hass)
+    result = await repairs_flow_manager(hass).async_configure(flow["flow_id"], {})
+    await hass.async_block_till_done()
+    return result
 
 
 def _message(hass) -> str:
@@ -150,7 +172,7 @@ async def _user(hass, name="Someone", system=False) -> str:
     if system:
         return (await hass.auth.async_create_system_user(
             name, group_ids=["system-admin"])).id
-    return (await hass.auth.async_create_user(name)).id
+    return (await hass.auth.async_create_user(name, group_ids=["system-users"])).id
 
 
 async def _press(hass, entity_id, context=None):
@@ -185,10 +207,16 @@ async def test_calibration_learns_and_restores(hass: HomeAssistant, hass_storage
     message = _message(hass)
     assert "Hall (dimmable: 100 %, 65 %, 40 %, 15 %), Wardrobe" in message
     assert "Sync entrance" in message
-    assert "press *Calibrate* on Hall again" in message
+    assert "confirm the plan under [Settings → Repairs](/config/repairs)" in message
 
-    # Second press starts
-    await _press(hass, "button.hall_calibrate")
+    # Confirming the same plan in the dialog starts
+    flow = await _open(hass)
+    assert flow["step_id"] == "confirm"
+    assert "Hall (dimmable: 100 %, 65 %, 40 %, 15 %), Wardrobe" in flow["description_placeholders"]["lights"]
+    assert flow["description_placeholders"]["automations"] == "Sync entrance"
+    assert not cal.running
+    assert (await _confirm(hass, flow))["type"] is FlowResultType.CREATE_ENTRY
+    assert ir.async_get(hass).async_get_issue(DOMAIN, ISSUE) is None
     assert cal.running
     await _run(hass, freezer, cal)
 
@@ -224,8 +252,7 @@ async def test_calibration_learns_and_restores(hass: HomeAssistant, hass_storage
 async def test_manual_operation_stops_and_restores(hass: HomeAssistant, hass_storage, freezer) -> None:
     home, entry = await _setup(hass, hass_storage)
     cal = _calibration(hass, entry)
-    await _press(hass, "button.hall_calibrate")
-    await _press(hass, "button.hall_calibrate")
+    await _start(hass, "button.hall_calibrate")
     await _run(hass, freezer, cal, until=lambda: hass.states.get(HALL).state == "on")
 
     # Someone switches the hall light off by hand during the warm-up
@@ -244,7 +271,7 @@ async def test_stop_button(hass: HomeAssistant, hass_storage, freezer) -> None:
     cal = _calibration(hass, entry)
     await _press(hass, "button.wardrobe_calibrate")
     assert "Wardrobe" in _message(hass) and "Hall" not in _message(hass).split("**Switch")[0]
-    await _press(hass, "button.wardrobe_calibrate")
+    await _confirm(hass)
     await _run(hass, freezer, cal, until=lambda: hass.states.get(WARDROBE).state == "on")
     assert hass_storage["watt_hound.calibration.cal"]["data"]["entities"][WARDROBE]["state"] == "off"
 
@@ -260,8 +287,7 @@ async def test_stop_button(hass: HomeAssistant, hass_storage, freezer) -> None:
 async def test_meter_unavailable_stops(hass: HomeAssistant, hass_storage, freezer) -> None:
     home, entry = await _setup(hass, hass_storage, partners=False)
     cal = _calibration(hass, entry)
-    await _press(hass, "button.wardrobe_calibrate")
-    await _press(hass, "button.wardrobe_calibrate")
+    await _start(hass, "button.wardrobe_calibrate")
     await _run(hass, freezer, cal, until=lambda: hass.states.get(WARDROBE).state == "on")
     home.update_meter = lambda: hass.states.async_set(METER, "unavailable")
     home.update_meter()
@@ -275,8 +301,7 @@ async def test_late_meter(hass: HomeAssistant, hass_storage, freezer) -> None:
     home, entry = await _setup(hass, hass_storage, partners=False)
     home.lag = 6.0
     cal = _calibration(hass, entry)
-    await _press(hass, "button.wardrobe_calibrate")
-    await _press(hass, "button.wardrobe_calibrate")
+    await _start(hass, "button.wardrobe_calibrate")
     await _run(hass, freezer, cal)
 
     assert "Calibration finished" in _message(hass)
@@ -293,8 +318,7 @@ async def test_meter_shows_nothing(hass: HomeAssistant, hass_storage, freezer) -
         hass, hass_storage, {**CAL_CONFIG, CONF_CAL_LEVELS: CAL_LEVELS_ALL}, partners=False
     )
     cal = _calibration(hass, entry)
-    await _press(hass, "button.hall_calibrate")
-    await _press(hass, "button.hall_calibrate")
+    await _start(hass, "button.hall_calibrate")
     learned = lambda: cal._learned.get(HALL, 0) >= 2  # noqa: E731
     await _run(hass, freezer, cal, until=learned)
     home.frozen = True
@@ -316,8 +340,7 @@ async def test_metered_load_spoils_one_measurement(
     _add_plug(hass)
     home, entry = await _setup(hass, hass_storage, partners=False)
     cal = _calibration(hass, entry)
-    await _press(hass, "button.hall_calibrate")
-    await _press(hass, "button.hall_calibrate")
+    await _start(hass, "button.hall_calibrate")
     await _run(hass, freezer, cal, until=lambda: cal._learned.get(HALL, 0) >= 2)
     off = lambda: hass.states.get(HALL).state == "off"  # noqa: E731
     await _run(hass, freezer, cal, until=lambda: not off())
@@ -549,7 +572,7 @@ async def test_time_limit(hass: HomeAssistant, hass_storage, freezer, monkeypatc
     await _press(hass, "button.hall_calibrate")
     monkeypatch.setattr(calibration, "CAL_TIME_LIMIT", 100)
     started = dt_util.utcnow()
-    await _press(hass, "button.hall_calibrate")
+    await _confirm(hass)
     await _run(hass, freezer, cal)
     assert "Calibration stopped: the time limit was reached" in _message(hass)
     # Checked between two waits, the longest is the warm-up
@@ -564,7 +587,7 @@ async def test_switch_limit(hass: HomeAssistant, hass_storage, freezer, monkeypa
     cal = _calibration(hass, entry)
     await _press(hass, "button.wardrobe_calibrate")
     monkeypatch.setattr(calibration, "CAL_MAX_SWITCHES", 3)
-    await _press(hass, "button.wardrobe_calibrate")
+    await _confirm(hass)
     await _run(hass, freezer, cal)
     assert "Calibration stopped: too many switch actions" in _message(hass)
     switched = [c.service for c in home.calls if c.data["entity_id"] == WARDROBE]
@@ -596,10 +619,10 @@ async def test_calibration_not_possible(hass: HomeAssistant, hass_storage) -> No
     assert "Calibration not possible: The power sensor has no value" in _message(hass)
     home.update_meter()
 
-    # The light drops out between the two presses
+    # The light drops out before the plan is confirmed
     await _press(hass, "button.wardrobe_calibrate")
     hass.states.async_set(WARDROBE, "unavailable", {"friendly_name": "Wardrobe"})
-    await _press(hass, "button.wardrobe_calibrate")
+    assert (await _confirm(hass))["reason"] == "unavailable"
     assert "Calibration not possible: Wardrobe is not available" in _message(hass)
     assert not cal.running
     assert home.calls == []
@@ -633,8 +656,8 @@ async def test_automation_cannot_start(hass: HomeAssistant, hass_storage) -> Non
     assert home.calls == []
 
 
-async def test_automation_cannot_confirm(hass: HomeAssistant, hass_storage) -> None:
-    """The first press by hand, the second by an automation or an add-on."""
+async def test_only_people_can_press(hass: HomeAssistant, hass_storage) -> None:
+    """Refused presses leave a plan that waits for confirmation alone."""
     home, entry = await _setup(hass, hass_storage, partners=False)
     cal = _calibration(hass, entry)
     await _press(hass, "button.hall_calibrate")
@@ -646,14 +669,13 @@ async def test_automation_cannot_confirm(hass: HomeAssistant, hass_storage) -> N
         with pytest.raises(ServiceValidationError, match="signed-in user"):
             await _press(hass, "button.hall_calibrate", context)
         assert not cal.running
-    # The confirmation by hand still works
-    await _press(hass, "button.hall_calibrate")
+    await _confirm(hass)
     assert cal.running
     cal.stop()
 
 
-async def test_script_pressing_twice_does_not_start(hass: HomeAssistant, hass_storage) -> None:
-    """A script started by a user carries the user, but is one action."""
+async def test_pressing_never_starts(hass: HomeAssistant, hass_storage) -> None:
+    """However often a user or their script presses: only the dialog starts."""
     home, entry = await _setup(hass, hass_storage, partners=False)
     press = {"action": "button.press", "target": {"entity_id": "button.hall_calibrate"}}
     assert await async_setup_component(hass, "script", {"script": {"twice": {"sequence": [press] * 2}}})
@@ -661,21 +683,76 @@ async def test_script_pressing_twice_does_not_start(hass: HomeAssistant, hass_st
         "script", "twice", blocking=True, context=Context(user_id=await _user(hass))
     )
     await hass.async_block_till_done()
-    assert "press *Calibrate* on Hall again" in _message(hass)
+    for _ in range(3):
+        await _press(hass, "button.hall_calibrate")
+    assert "confirm the plan" in _message(hass)
     assert not _calibration(hass, entry).running
     assert home.calls == []
 
 
 async def test_confirmation_expires(hass: HomeAssistant, hass_storage, freezer) -> None:
     home, entry = await _setup(hass, hass_storage, partners=False)
+    await _press(hass, "button.hall_calibrate")
+    flow = await _open(hass)
+    freezer.tick(timedelta(seconds=calibration.CAL_CONFIRM_SECONDS + 1))
+    async_fire_time_changed(hass, dt_util.utcnow())
+    await hass.async_block_till_done()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, ISSUE) is None
+    assert "not confirmed in time" in _message(hass)
+    assert (await _confirm(hass, flow))["reason"] == "expired"  # dialog still open
+    assert not _calibration(hass, entry).running
+    assert home.calls == []
+
+
+async def test_open_dialog_never_starts_another_plan(hass: HomeAssistant, hass_storage) -> None:
+    """The dialog shows the hall light, meanwhile the wardrobe light is planned."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
     cal = _calibration(hass, entry)
     await _press(hass, "button.hall_calibrate")
-    freezer.tick(timedelta(seconds=calibration.CAL_CONFIRM_SECONDS + 1))
-    await _press(hass, "button.hall_calibrate")  # the plan again
+    flow = await _open(hass)
+    assert flow["description_placeholders"]["light"] == "Hall"
+    await _press(hass, "button.wardrobe_calibrate")
+    assert (await _confirm(hass, flow))["reason"] == "expired"
     assert not cal.running
-    await _press(hass, "button.wardrobe_calibrate")  # another light: its own plan
-    assert not cal.running
+    # The new plan is still there
+    flow = await _open(hass)
+    assert flow["description_placeholders"]["light"] == "Wardrobe"
+    # A reload drops it, also with the dialog open
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    assert ir.async_get(hass).async_get_issue(DOMAIN, ISSUE) is None
+    await _press(hass, "button.hall_calibrate")
+    assert (await _confirm(hass, flow))["reason"] == "expired"
+    assert not _calibration(hass, entry).running
     assert home.calls == []
+
+
+async def test_stop_drops_the_plan(hass: HomeAssistant, hass_storage) -> None:
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    await _press(hass, "button.hall_calibrate")
+    await _press(hass, "button.watthound_stop_calibration")
+    assert ir.async_get(hass).async_get_issue(DOMAIN, ISSUE) is None
+
+
+async def test_only_administrators_confirm(
+    hass: HomeAssistant, hass_storage, hass_client, hass_read_only_access_token
+) -> None:
+    """Through Home Assistant's own API, as the frontend does it."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    cal = _calibration(hass, entry)
+    await _press(hass, "button.hall_calibrate")
+    url = "/api/repairs/issues/fix"
+    body = {"handler": DOMAIN, "issue_id": ISSUE}
+    guest = await hass_client(hass_read_only_access_token)
+    admin = await hass_client()
+    assert (await guest.post(url, json=body)).status == 401
+    flow = await (await admin.post(url, json=body)).json()
+    assert flow["step_id"] == "confirm"
+    assert (await guest.post(f"{url}/{flow['flow_id']}", json={})).status == 401
+    assert not cal.running
+    assert (await admin.post(f"{url}/{flow['flow_id']}", json={})).status == 200
+    assert cal.running
+    cal.stop()
 
 
 async def test_press_while_running(hass: HomeAssistant, hass_storage, freezer) -> None:

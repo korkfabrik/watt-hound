@@ -5,7 +5,8 @@ release takes its section from here (the Validate workflow checks that the
 version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
 
 ## 0.11.2
-- Calibration starts only when a signed-in Home Assistant user presses *Calibrate*. Presses by automations or add-ons are refused, and a script pressing twice does not start a run.
+- Calibration is confirmed in a dialog: *Calibrate* shows the plan under *Settings → Repairs*, and the run starts when an administrator confirms it there within 10 minutes. The second press is gone.
+- Automations and add-ons can no longer press *Calibrate*, only signed-in Home Assistant users.
 - Fix: a light that was unreachable when a calibration ended, or after a restart in the middle of one, was reported as restored although nothing had happened. Its previous state is now kept and restored as soon as the light is back.
 
 ## 0.11.1

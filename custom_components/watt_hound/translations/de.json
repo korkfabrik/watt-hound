@@ -135,5 +135,23 @@
         "all": "Alle Helligkeitsbereiche"
       }
     }
+  },
+  "issues": {
+    "confirm_calibration": {
+      "title": "Kalibrierung von {light} starten?",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Kalibrierung von {light} starten?",
+            "description": "**Lichter:** {lights}\n\n**Schaltvorgänge:** {switches}, etwa {minutes} min\n\n**Solange pausierte Automationen:** {automations}\n\nMit dem Absenden startet der Lauf. Jedes Licht wird einzeln ein- und ausgeschaltet. Danach bekommt jedes Licht seinen vorherigen Zustand zurück. *Stop calibration* am WattHound-Gerät beendet den Lauf jederzeit."
+          }
+        },
+        "abort": {
+          "expired": "Dieser Plan gilt nicht mehr. Drücke Calibrate für einen neuen.",
+          "running": "Es läuft schon eine Kalibrierung.",
+          "unavailable": "Ein Licht aus dem Plan ist nicht erreichbar. Drücke Calibrate noch einmal, sobald es zurück ist."
+        }
+      }
+    }
   }
 }

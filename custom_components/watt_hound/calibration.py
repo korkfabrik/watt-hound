@@ -2,10 +2,11 @@
 Calibration: the only time WattHound switches anything.
 
 Started by hand only: press *Calibrate* on a light's WattHound device, read
-the plan in the notification, press again within CAL_CONFIRM_SECONDS. A press
-counts only with a signed-in user behind it; automations are refused, and a
-script pressing twice counts once. Nothing else in WattHound calls a service
-(a test checks that).
+the plan and confirm it in a dialog under Settings → Repairs (repairs.py)
+within CAL_CONFIRM_SECONDS. A press counts only with a signed-in user behind
+it, automations are refused; the dialog is for administrators only and no
+button press can confirm it. Nothing else in WattHound calls a service (a test
+checks that).
 
 A run:
   1. Plan: the light plus the lights it usually switches together with, as far
@@ -41,6 +42,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
+from uuid import uuid4
 
 from homeassistant.components import persistent_notification
 from homeassistant.const import (
@@ -54,6 +56,7 @@ from homeassistant.const import (
 )
 from homeassistant.core import Context, Event, HomeAssistant, State, callback
 from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.event import async_call_later, async_track_state_change_event
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
@@ -174,8 +177,10 @@ class Calibration:
         self._store: Store = Store(hass, STORAGE_VERSION, f"{DOMAIN}.calibration.{entry.entry_id}")
         self.running = False
         self.current: str | None = None  # light being calibrated
-        # Light, plan, valid until, context of the first press
-        self._pending: tuple[str, Plan, datetime, str] | None = None
+        # The plan waiting in the dialog and its id
+        self._pending: tuple[str, Plan] | None = None
+        self._cancel_expiry = None
+        self._issue_id = f"calibrate_{entry.entry_id}"
         self._abort: str | None = None
         self._waiter = None
         self._meter_wait = False  # wake the waiter on a meter update
@@ -254,17 +259,19 @@ class Calibration:
             return "Too many lights for one run. Calibrate fewer lights at once."
         return plan
 
-    def _describe(self, plan: Plan) -> str:
-        lights = ", ".join(
+    def _describe_lights(self, plan: Plan) -> str:
+        return ", ".join(
             self._name(e) + (
                 " (dimmable: " + ("100 %, 65 %, 40 %, 15 %" if self.all_levels else "100 %") + ")"
                 if e in plan.dimmable else ""
             )
             for e in plan.entities
         )
+
+    def _describe(self, plan: Plan) -> str:
         paused = ", ".join(self._name(a) for a in plan.automations) or "none"
         return (
-            f"**Lights:** {lights}\n\n"
+            f"**Lights:** {self._describe_lights(plan)}\n\n"
             f"**Switch actions:** {plan.switches}, about {round(plan.seconds / 60)} min "
             f"(warm-up at 100 % first)\n\n"
             f"**Automations paused meanwhile:** {paused}\n\n"
@@ -287,7 +294,7 @@ class Calibration:
         return user is not None and not user.system_generated
 
     async def async_press(self, entity_id: str, context: Context | None) -> None:
-        """First press shows the plan, a second one within the time starts it."""
+        """Show the plan and offer it for confirmation; starts nothing."""
         if context is None or not await self._by_hand(context):
             raise ServiceValidationError(
                 "WattHound calibrates only when a signed-in user presses Calibrate, "
@@ -299,29 +306,73 @@ class Calibration:
                 "Stop it first with *Stop calibration* on the WattHound device."
             )
             return
-        now = dt_util.utcnow()
-        if self._pending is not None:
-            pending_entity, plan, until, first_press = self._pending
-            if pending_entity == entity_id and now <= until:
-                if context.id == first_press:
-                    return  # one script pressing twice is not a confirmation
-                self._pending = None
-                self.start(plan)
-                return
+        self._drop_pending()
         plan = self.make_plan(entity_id)
         if isinstance(plan, str):
-            self._pending = None
             self._notify(f"Calibration not possible: {plan}")
             return
-        self._pending = (
-            entity_id, plan, now + timedelta(seconds=CAL_CONFIRM_SECONDS), context.id
+        plan_id = uuid4().hex  # a dialog left open must not start a later plan
+        self._pending = (plan_id, plan)
+        self._cancel_expiry = async_call_later(self.hass, CAL_CONFIRM_SECONDS, self._expired)
+        ir.async_create_issue(
+            self.hass, DOMAIN, self._issue_id,
+            data={"entry_id": self.entry.entry_id, "plan_id": plan_id},
+            is_fixable=True,
+            is_persistent=False,  # gone after a restart, like the plan
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="confirm_calibration",
+            translation_placeholders={
+                "light": self._name(entity_id),
+                "lights": self._describe_lights(plan),
+                "switches": str(plan.switches),
+                "minutes": str(round(plan.seconds / 60)),
+                "automations": ", ".join(self._name(a) for a in plan.automations) or "–",
+            },
         )
         self._notify(
             self._describe(plan)
-            + f"\n\n**To start, press *Calibrate* on {self._name(entity_id)} again "
-            f"within {CAL_CONFIRM_SECONDS // 60} minutes.**",
+            + "\n\n**To start, confirm the plan under [Settings → Repairs](/config/repairs) "
+            f"within {CAL_CONFIRM_SECONDS // 60} minutes (administrators only).**",
             "WattHound: start calibration?",
         )
+
+    @callback
+    def _drop_pending(self) -> None:
+        """No plan waits any more, the dialog disappears."""
+        self._pending = None
+        if self._cancel_expiry is not None:
+            self._cancel_expiry()
+            self._cancel_expiry = None
+        ir.async_delete_issue(self.hass, DOMAIN, self._issue_id)
+
+    @callback
+    def _expired(self, _now: datetime) -> None:
+        self._cancel_expiry = None
+        self._drop_pending()
+        self._notify("The calibration was not confirmed in time. Press *Calibrate* for a new plan.")
+
+    @callback
+    def confirm(self, plan_id: str) -> str | None:
+        """Start the plan confirmed in the dialog, or return why not."""
+        if self.running:
+            return "running"
+        if self._pending is None or self._pending[0] != plan_id:
+            return "expired"  # or another plan than the one shown
+        plan = self._pending[1]
+        self._drop_pending()
+        if (gone := self._unavailable(plan)) is not None:
+            self._notify(f"Calibration not possible: {self._name(gone)} is not available.")
+            return "unavailable"
+        self.start(plan)
+        return None
+
+    def _unavailable(self, plan: Plan) -> str | None:
+        """A light of the plan that dropped out since."""
+        for e in plan.entities:
+            state = self.hass.states.get(e)
+            if state is None or state.state not in (STATE_ON, STATE_OFF):
+                return e
+        return None
 
     @callback
     def start(self, plan: Plan) -> None:
@@ -334,7 +385,7 @@ class Calibration:
     @callback
     def stop(self, reason: str = "stopped by hand") -> None:
         """Emergency stop: abort the run, which then restores everything."""
-        self._pending = None
+        self._drop_pending()
         if self.running and self._abort is None:
             self._abort = reason
             if self._waiter is not None and not self._waiter.done():
@@ -359,12 +410,10 @@ class Calibration:
 
     async def _run_locked(self, plan: Plan) -> None:
         await self._load_leftover()
-        for e in plan.entities:  # may have dropped out since the plan
-            state = self.hass.states.get(e)
-            if state is None or state.state not in (STATE_ON, STATE_OFF):
-                self.running = False
-                self._notify(f"Calibration not possible: {self._name(e)} is not available.")
-                return
+        if (gone := self._unavailable(plan)) is not None:
+            self.running = False
+            self._notify(f"Calibration not possible: {self._name(gone)} is not available.")
+            return
         # Lights and automations of this run: their state now is what counts
         for e in plan.entities:
             self._leftover.pop(e, None)
