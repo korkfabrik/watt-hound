@@ -21,6 +21,11 @@ ENERGY = "sensor.kitchen_estimated_energy"
 BUTTON = "button.watthound_learn_from_history"
 
 
+@pytest.fixture(autouse=True)
+def _wait_for_background(background_done):
+    """See conftest."""
+
+
 @pytest.fixture
 def recorder_first(recorder_mock):
     """All tests here run with a real recorder."""

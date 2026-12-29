@@ -138,6 +138,11 @@ def test_quantiles_without_lags() -> None:
     assert empty.p50 is None and empty.p90 is None and empty.late_share == 0
 
 
+@pytest.fixture(autouse=True)
+def _wait_for_background(background_done):
+    """See conftest."""
+
+
 @pytest.fixture
 def recorder_first(recorder_mock):
     return recorder_mock
