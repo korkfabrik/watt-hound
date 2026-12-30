@@ -102,12 +102,14 @@
               "night_start": "Night starts",
               "night_end": "Night ends",
               "morning_time": "Morning summary at",
-              "evening_time": "Evening check at"
+              "evening_time": "Evening check at",
+              "night_rise": "Report night consumption that rose by"
             },
             "data_description": {
               "duration": "Short pauses, like those of a fridge, do not count as left running.",
               "morning_time": "How the night was, every day at this time. Nothing is reported during the night.",
-              "evening_time": "Reports only if the house uses clearly more than usual at this time."
+              "evening_time": "Reports only if the house uses clearly more than usual at this time.",
+              "night_rise": "Usual hour of the last 7 nights compared with nights about four weeks earlier, and at least 10 % more. Raise it if your nights vary a lot, e.g. with a heat pump."
             }
           }
         }

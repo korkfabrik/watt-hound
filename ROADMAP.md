@@ -39,10 +39,15 @@
 - Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
 - Learning from history uses the same rules
 
+## Done in 0.12.0
+- Night consumption: the night is found from the lights (between sunset and sunrise), its value is the typical hour, sensor `sensor.watthound_night_consumption`
+- Slow rise: the last 7 nights against nights 4 to 8 weeks ago, reported once with the morning summary
+- Open: check the threshold (20 W, 10 %) against real nights; heat pumps and night charging cannot be told apart
+
 ## Done in 0.11.0
 - Base load watchdog: base load from the last 14 nights (unexplained power, recorder history as a start), binary sensor and event for loads left running at night, with the measuring point
 - Morning summary (7:00) and evening check (22:00, whole house consumption against the last 28 evenings) as notification and event; all times and limits in the options
-- Slow drift of the base load: visible in the long-term statistics of `sensor.watthound_base_load`, no message yet
+- Slow drift of the base load: visible in the long-term statistics of `sensor.watthound_base_load`; message since 0.12.0 (night consumption)
 
 ## Done in 0.10.0
 - Untracked lights/switches count as disturbance (not: unselected integrations, config, hidden)

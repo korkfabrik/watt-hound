@@ -180,6 +180,7 @@ The device **WattHound** has these as well:
 |---|---|
 | `sensor.watthound_unexplained_power` | House power minus the learned power of all devices that are on: what WattHound cannot assign yet (standby, fridge, devices still learning). Attributes `house_power`, `explained_power`, `background_noise` (W per power sensor, see [Background noise](#background-noise)). |
 | `sensor.watthound_base_load` | What the house draws at night when nothing was left on (see [Base load watchdog](#base-load-watchdog)). Attributes `nights`, `last_night`, `by_point` |
+| `sensor.watthound_night_consumption` | Typical hour of the last night in Wh per hour, which is W (see [Night consumption](#night-consumption)). Attributes `night_start`, `night_end`, `detected`, `energy_kwh`, `usual`, `nights`, `by_point` |
 | `binary_sensor.watthound_base_load_high` | On while something is left running at night. Attributes `since`, `excess_power`, `measuring_point` |
 | `button.watthound_learn_from_history` | Learn from the recorder history (see [Learning from history](#learning-from-history)) |
 | `button.watthound_check_timing` | Check how late the meter shows switch actions and suggest the timing (see [Timing check](#timing-check)) |
@@ -266,6 +267,19 @@ actions:
 ```
 
 `watt_hound_base_load_high` fires at night, as soon as a load is noticed (`excess_power`, `base_load`, `measuring_point`, `since`).
+
+### Night consumption
+
+The base load is the lowest value of the night. It misses a freezer that runs twice as long as it used to, and it follows a slow rise. The night consumption is a second value for that:
+
+- **The night** is found from your lights. It begins when all of them have been off for 30 minutes, after sunset and 20:00. It ends when a light is turned on and stays on for 10 minutes, at sunrise at the latest, or with the morning summary. After three hours a tracked switch that stays on ends it too. A short light at 3:00 does not. Lights that burn in most nights are ignored.
+- **If the lights give no clear night** of at least three hours (e.g. one was forgotten), the fixed times from the settings are used, and `detected` is `false`.
+- **The value** is the median of the energy per hour, without the learned devices that were on. One dishwasher run does not change it. `energy_kwh` is the energy of the whole night, also without them.
+- **A rise is reported** once with the morning summary: when the usual value of the last 7 nights is at least 20 W and 10 % above the nights four to eight weeks ago. The 20 W can be changed. It needs 21 nights; until enough older ones are known it compares with the oldest.
+
+If *Base Load* rises as well, something new runs all the time. If only the night consumption rises, a device with pauses runs longer, e.g. an iced-up freezer. A heat pump or charging a car in most nights is reported too, as WattHound cannot tell it apart.
+
+The nights are read from the recorder, so your meters, lights and switches must be recorded. The summary contains the hint; there is also an event of its own, `watt_hound_night_consumption_high` (`power`, `usual_power`, `excess_power`, `measuring_point`, `message`).
 
 ---
 
