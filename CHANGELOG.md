@@ -7,7 +7,7 @@ version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
 ## 0.11.2
 - Calibration is confirmed in a dialog: *Calibrate* shows the plan under *Settings → Repairs*, and the run starts when an administrator confirms it there within 10 minutes. The second press is gone.
 - Automations and add-ons can no longer press *Calibrate*, only signed-in Home Assistant users.
-- Fix: a light that was unreachable when a calibration ended, or after a restart in the middle of one, was reported as restored although nothing had happened. Its previous state is now kept and restored as soon as the light is back.
+- Fix: a light that was unreachable when a calibration ended, or after a restart in the middle of one, was reported as restored although nothing had happened. WattHound now names the light and its previous state and tells you when it is back. It does not switch the light later by itself.
 
 ## 0.11.1
 - Fix: the settings of the base load watchdog were empty when opening *Configure*, although they were saved. The section now shows the saved values (or the defaults) and is open from the start.

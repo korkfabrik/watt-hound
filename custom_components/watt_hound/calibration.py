@@ -26,8 +26,9 @@ A run:
   5. Always, also on abort or error: restore every light's state and switch
      the paused automations back on. Then delete the saved state. If Home
      Assistant stops before that, the saved state is restored on the next
-     start. What is not reachable stays saved and is restored as soon as it
-     is back.
+     start. A light that is not reachable then is never switched later: when it
+     is back, a notification says how it was before. A paused automation is
+     switched back on once it is reachable.
 
 Abort: *Stop calibration* on the WattHound device, a light of the run operated
 by anyone else, a light that becomes unavailable or does not react, the meter
@@ -164,6 +165,19 @@ def _snapshot(state: State) -> dict[str, Any]:
     return {"state": state.state, "attributes": attrs}
 
 
+def _describe(snap: dict[str, Any]) -> str:
+    """A saved state in words: "off", "on at 50 %, 2700 K"."""
+    attrs = snap.get("attributes") or {}
+    text = snap["state"]
+    if snap["state"] != STATE_ON:
+        return text
+    if isinstance(brightness := attrs.get("brightness"), (int, float)):
+        text += f" at {round(brightness * 100 / 255)} %"
+    if attrs.get("color_mode") == "color_temp" and (kelvin := attrs.get("color_temp_kelvin")):
+        text += f", {kelvin} K"
+    return text
+
+
 class Calibration:
     """Calibration runs of one config entry."""
 
@@ -194,8 +208,11 @@ class Calibration:
         self._switches = 0
         self._deadline: datetime | None = None
         self._task = None
-        # Saved states still to restore (light or automation not reachable, or
-        # the service call failed). On disk together with those of a run.
+        # Left from earlier runs, on disk together with the state of a run:
+        # lights that were not reachable (only reported when they are back),
+        # lights whose service call failed (tried again on the next start) and
+        # automations not switched back on yet
+        self._away: dict[str, dict] = {}
         self._leftover: dict[str, dict] = {}
         self._leftover_automations: list[str] = []
         self._leftover_loaded = False
@@ -417,6 +434,7 @@ class Calibration:
         # Lights and automations of this run: their state now is what counts
         for e in plan.entities:
             self._leftover.pop(e, None)
+            self._away.pop(e, None)
         self._leftover_automations = [
             a for a in self._leftover_automations if a not in plan.automations
         ]
@@ -677,11 +695,13 @@ class Calibration:
 
     async def _restore(
         self, snapshot: dict[str, dict], paused: list[str]
-    ) -> tuple[dict[str, dict], list[str]]:
+    ) -> tuple[dict[str, dict], dict[str, dict], list[str]]:
         """Previous state of every light, then the paused automations. Never aborts.
 
-        Returns what could not be restored (not reachable or an error).
+        Returns what is not restored: lights not reachable, lights with an
+        error, automations.
         """
+        away: dict[str, dict] = {}
         left: dict[str, dict] = {}
         left_automations: list[str] = []
         self._watch({*snapshot, *paused})  # one may come back while others are restored
@@ -695,7 +715,7 @@ class Calibration:
                 if self._reachable(entity_id):
                     await self._restore_one(entity_id, snap)
                 if not self._reachable(entity_id):  # also if it dropped out just now
-                    left[entity_id] = snap
+                    away[entity_id] = snap
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("WattHound could not restore %s", entity_id)
                 left[entity_id] = snap
@@ -708,21 +728,28 @@ class Calibration:
             except Exception:  # noqa: BLE001
                 _LOGGER.exception("WattHound could not switch %s back on", automation)
                 left_automations.append(automation)
-        return left, left_automations
+        return away, left, left_automations
 
-    def _restored_text(self, left: dict[str, dict], left_automations: list[str]) -> str:
+    def _restored_text(
+        self, away: dict[str, dict], left: dict[str, dict], left_automations: list[str]
+    ) -> str:
         """What the notification says about the previous state."""
-        names = [*left, *left_automations]
-        if not names:
+        if not away and not left and not left_automations:
             return "Everything is back as before."
-        away = [e for e in names if not self._reachable(e)]
         parts = []
         if away:
+            lights = ", ".join(f"{self._name(e)} (was {_describe(s)})" for e, s in away.items())
             parts.append(
-                f"**Not restored yet, not reachable: {', '.join(self._name(e) for e in away)}.** "
-                "The previous state is kept and restored as soon as they are back."
+                f"**Not restored, not reachable: {lights}.** WattHound does not switch them "
+                "later, but tells you when they are back."
             )
-        if len(away) < len(names):
+        waiting = [a for a in left_automations if not self._reachable(a)]
+        if waiting:
+            parts.append(
+                f"**Still off, not reachable: {', '.join(self._name(a) for a in waiting)}.** "
+                "Switched back on as soon as they are back."
+            )
+        if left or len(waiting) < len(left_automations):
             parts.append("**Not everything could be restored, see the log.**")
         return " ".join(parts)
 
@@ -730,8 +757,10 @@ class Calibration:
         """Keep on disk what is to be restored: this run and older leftovers."""
         entities = {**self._leftover, **snapshot}
         automations = list(dict.fromkeys([*self._leftover_automations, *automations]))
-        if entities or automations:
-            await self._store.async_save({"entities": entities, "automations": automations})
+        if entities or automations or self._away:
+            await self._store.async_save(
+                {"entities": entities, "automations": automations, "away": self._away}
+            )
         else:
             await self._store.async_remove()
 
@@ -742,10 +771,14 @@ class Calibration:
         data = await self._store.async_load() or {}
         self._leftover = dict(data.get("entities") or {})
         self._leftover_automations = list(data.get("automations") or [])
+        self._away = dict(data.get("away") or {})
         self._leftover_loaded = True
 
-    async def _keep(self, left: dict[str, dict], left_automations: list[str]) -> None:
-        """Remember what is not restored and try again when it is back."""
+    async def _keep(
+        self, away: dict[str, dict], left: dict[str, dict], left_automations: list[str]
+    ) -> None:
+        """Remember what is not restored."""
+        self._away.update(away)
         self._leftover.update(left)
         self._leftover_automations = list(
             dict.fromkeys([*self._leftover_automations, *left_automations])
@@ -755,11 +788,11 @@ class Calibration:
 
     @callback
     def _watch(self, more: set[str]) -> None:
-        """Notice when something still to restore (and `more`) is reachable again."""
+        """Notice when something not restored (or in `more`) is reachable again."""
         if self._unsub_leftover is not None:
             self._unsub_leftover()
             self._unsub_leftover = None
-        waiting = {*self._leftover, *self._leftover_automations, *more}
+        waiting = {*self._away, *self._leftover_automations, *more}
         if waiting:
             self._unsub_leftover = async_track_state_change_event(
                 self.hass, waiting, self._leftover_changed
@@ -767,33 +800,43 @@ class Calibration:
 
     @callback
     def _leftover_changed(self, event: Event) -> None:
-        """Something not restored yet is reachable again."""
+        """Something not restored is reachable again."""
         old, new = event.data["old_state"], event.data["new_state"]
-        if new is None or new.state == STATE_UNAVAILABLE:
+        if new is None or new.state not in (STATE_ON, STATE_OFF):
             return
-        if old is not None and old.state != STATE_UNAVAILABLE:
+        if old is not None and old.state in (STATE_ON, STATE_OFF):
             return
         self.entry.async_create_background_task(
-            self.hass, self._restore_returned(event.data["entity_id"]), f"{DOMAIN} restore calibration"
+            self.hass, self._returned(event.data["entity_id"]), f"{DOMAIN} restore calibration"
         )
 
-    async def _restore_returned(self, entity_id: str) -> None:
+    async def _returned(self, entity_id: str) -> None:
         async with self._restore_lock:  # a running calibration finishes first
-            snapshot = {}
-            automations = []
-            if entity_id in self._leftover:
-                snapshot[entity_id] = self._leftover.pop(entity_id)
+            state = self.hass.states.get(entity_id)
+            if state is None or state.state not in (STATE_ON, STATE_OFF):
+                return  # gone again
+            if entity_id in self._away:
+                self._report_returned(entity_id, self._away.pop(entity_id), state)
+                await self._keep({}, {}, [])
             elif entity_id in self._leftover_automations:
                 self._leftover_automations.remove(entity_id)
-                automations.append(entity_id)
-            else:
-                return  # calibrated again meanwhile
-            await self._keep(*await self._restore(snapshot, automations))
-            self._contexts.clear()
-            self._notify(
-                "Restoring the state from before the calibration. "
-                + self._restored_text(self._leftover, self._leftover_automations)
-            )
+                left = await self._restore({}, [entity_id])
+                await self._keep(*left)
+                self._contexts.clear()
+
+    @callback
+    def _report_returned(self, entity_id: str, before: dict, state: State) -> None:
+        """A light that dropped out is back: say so, switch nothing."""
+        name, was, now = self._name(entity_id), _describe(before), _describe(_snapshot(state))
+        persistent_notification.async_create(
+            self.hass,
+            f"{name} dropped out during a calibration and is reachable again. "
+            + (f"It is {now}, as before the calibration." if was == now
+               else f"Before the calibration it was {was}, now it is {now}. "
+                    "WattHound does not switch it, please do so yourself if needed."),
+            f"WattHound: {name} is back",
+            f"{NOTIFICATION_ID}_{entity_id}",  # one per light, none replaces another
+        )
 
     async def _restore_one(self, entity_id: str, snap: dict) -> None:
         domain = entity_id.split(".", 1)[0]
@@ -820,6 +863,11 @@ class Calibration:
         """After a restart in the middle of a run: restore first thing."""
         async with self._restore_lock:
             await self._load_leftover()
+            for e in list(self._away):  # back before WattHound was listening
+                state = self.hass.states.get(e)
+                if state is not None and state.state in (STATE_ON, STATE_OFF):
+                    self._report_returned(e, self._away.pop(e), state)
+            await self._keep({}, {}, [])
             if not self._leftover and not self._leftover_automations:
                 return
             _LOGGER.warning("WattHound: calibration was interrupted, restoring the previous state")

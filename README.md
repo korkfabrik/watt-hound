@@ -320,7 +320,7 @@ Some values can only be estimated from everyday use: lights that always switch t
 - Limits: at most 8 lights, 160 switch actions and 45 minutes per run.
 - Every action shows up in the logbook as *WattHound*.
 - If Home Assistant restarts during a run, the previous state is restored at the next start.
-- A light that cannot be reached at that moment keeps its saved state and is restored as soon as it is back. The notification names it.
+- A light that drops out and cannot be restored is not switched later. The notification names it with its previous state, and another one tells you when it is back. Paused automations are switched back on as soon as they are reachable.
 
 Calibrated measurements count like normal clean ones and go into the brightness ranges.
 

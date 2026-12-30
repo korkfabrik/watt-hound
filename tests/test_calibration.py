@@ -394,46 +394,73 @@ HALL_BEFORE = {"state": "on", "attributes": {
     "brightness": 100, "color_mode": "color_temp", "color_temp_kelvin": 3000}}
 
 
+def _back(hass, entity_id) -> str:
+    """The notification about a light that is reachable again."""
+    note = _async_get_or_create_notifications(hass).get(f"watt_hound_calibration_{entity_id}")
+    return "" if note is None else note["message"]
+
+
 async def test_restart_light_unreachable(hass: HomeAssistant, hass_storage) -> None:
-    """A light unreachable after the restart is restored once it is back."""
+    """Lights unreachable after the restart: only reported when they are back."""
     home, entry = await _setup(hass, hass_storage, partners=False)
     assert await hass.config_entries.async_unload(entry.entry_id)
-    _interrupted(hass_storage, {
-        HALL: HALL_BEFORE, WARDROBE: {"state": "off", "attributes": {}},
-    }, [SYNC])
-    hall = dict(hass.states.get(HALL).attributes)
+    off = {"state": "off", "attributes": {}}
+    _interrupted(hass_storage, {HALL: HALL_BEFORE, WARDROBE: off}, [SYNC])
+    hall = {**hass.states.get(HALL).attributes, "brightness": 255}
     hass.states.async_set(HALL, "unavailable", {"friendly_name": "Hall"})
     hass.states.async_set(WARDROBE, "unavailable", {"friendly_name": "Wardrobe"})
     hass.states.async_set(SYNC, "off", {"friendly_name": "Sync entrance"})
     assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
 
-    # Only the automation could be restored, the lights are kept
+    # Only the automation could be restored
     assert [c.data["entity_id"] for c in home.calls] == [SYNC]
-    assert "were restored" not in _message(hass)
-    assert "Hall, Wardrobe" in _message(hass) and "not reachable" in _message(hass)
-    saved = hass_storage["watt_hound.calibration.cal"]["data"]
-    assert saved == {"entities": {
-        HALL: HALL_BEFORE, WARDROBE: {"state": "off", "attributes": {}}}, "automations": []}
+    assert "Not restored, not reachable: Hall (was on at 39 %, 3000 K), Wardrobe (was off)" in _message(hass)
+    assert hass_storage["watt_hound.calibration.cal"]["data"] == {
+        "entities": {}, "automations": [], "away": {HALL: HALL_BEFORE, WARDROBE: off}}
 
-    hass.states.async_set(HALL, "off", hall)  # as the run left it
+    hass.states.async_set(HALL, "on", hall)  # as the run left it
+    hass.states.async_set(WARDROBE, "unknown", {"friendly_name": "Wardrobe"})  # not yet
     await hass.async_block_till_done()
-    assert hass.states.get(HALL).state == "on"
-    assert hass.states.get(HALL).attributes["brightness"] == 100
-    assert set(hass_storage["watt_hound.calibration.cal"]["data"]["entities"]) == {WARDROBE}
+    assert "it was on at 39 %, 3000 K, now it is on at 100 %, 2700 K" in _back(hass, HALL)
+    assert _back(hass, WARDROBE) == ""
+    assert list(hass_storage["watt_hound.calibration.cal"]["data"]["away"]) == [WARDROBE]
 
-    hass.states.async_set(WARDROBE, "on", {"friendly_name": "Wardrobe"})
+    hass.states.async_set(WARDROBE, "off", {"friendly_name": "Wardrobe"})
     await hass.async_block_till_done()
-    assert hass.states.get(WARDROBE).state == "off"
+    assert "It is off, as before the calibration" in _back(hass, WARDROBE)
+    assert _back(hass, HALL)  # both messages are there
     assert hass_storage.get("watt_hound.calibration.cal") is None
-    assert "Everything is back as before" in _message(hass)
+    assert [c.data["entity_id"] for c in home.calls] == [SYNC]  # no light was switched
 
-    # Done: the next outage is none of WattHound's business
-    calls = len(home.calls)
-    hass.states.async_set(WARDROBE, "unavailable")
-    hass.states.async_set(WARDROBE, "on", {"friendly_name": "Wardrobe"})
+
+async def test_light_back_after_another_restart(hass: HomeAssistant, hass_storage) -> None:
+    """Back while Home Assistant was down: reported, not switched, only once."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    _interrupted(hass_storage, {})
+    hass_storage["watt_hound.calibration.cal"]["data"]["away"] = {HALL: HALL_BEFORE}
+    assert await hass.config_entries.async_setup(entry.entry_id)
     await hass.async_block_till_done()
-    assert len(home.calls) == calls
+    assert "it was on at 39 %, 3000 K, now it is on at 50 %, 2700 K" in _back(hass, HALL)
+    assert _message(hass) == ""  # no run was interrupted
+    assert home.calls == []
+    assert hass_storage.get("watt_hound.calibration.cal") is None
+
+
+async def test_automation_unreachable_after_restart(hass: HomeAssistant, hass_storage) -> None:
+    """A paused automation is still switched back on once it is there."""
+    home, entry = await _setup(hass, hass_storage, partners=False)
+    assert await hass.config_entries.async_unload(entry.entry_id)
+    _interrupted(hass_storage, {}, [SYNC])
+    hass.states.async_set(SYNC, "unavailable", {"friendly_name": "Sync entrance"})
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    assert "Still off, not reachable: Sync entrance" in _message(hass)
+    hass.states.async_set(SYNC, "off", {"friendly_name": "Sync entrance"})
+    await hass.async_block_till_done()
+    assert hass.states.get(SYNC).state == "on"
+    assert hass_storage.get("watt_hound.calibration.cal") is None
 
 
 async def test_service_call_fails_on_restore(hass: HomeAssistant, hass_storage, freezer) -> None:
@@ -473,11 +500,11 @@ async def test_automation_fails_on_restore(hass: HomeAssistant, hass_storage, fr
     assert "Not everything could be restored" in _message(hass)
     assert hass.states.get(HALL).attributes["brightness"] == 128
     assert hass_storage["watt_hound.calibration.cal"]["data"] == {
-        "entities": {}, "automations": [SYNC]}
+        "entities": {}, "automations": [SYNC], "away": {}}
 
 
 async def test_light_drops_out_during_run(hass: HomeAssistant, hass_storage, freezer) -> None:
-    """The run stops; the light gets its state back once it is reachable."""
+    """The run stops; the light is reported once it is reachable, not switched."""
     home, entry = await _setup(hass, hass_storage)
     cal = _calibration(hass, entry)
     await _start(hass, "button.hall_calibrate")
@@ -489,17 +516,19 @@ async def test_light_drops_out_during_run(hass: HomeAssistant, hass_storage, fre
 
     message = _message(hass)
     assert "Calibration stopped: Hall became unavailable" in message
-    assert "Not restored yet, not reachable: Hall." in message
+    assert "Not restored, not reachable: Hall (was on at 50 %, 2700 K)." in message
     assert "Everything is back" not in message
     assert hass.states.get(SYNC).state == "on"
-    assert list(hass_storage["watt_hound.calibration.cal"]["data"]["entities"]) == [HALL]
+    assert list(hass_storage["watt_hound.calibration.cal"]["data"]["away"]) == [HALL]
 
     # Meanwhile the other light is calibrated: the hall light stays saved
     await _start(hass, "button.wardrobe_calibrate")
     assert "Hall is not available" in _message(hass)  # synced partner
+    calls = len(home.calls)
     hass.states.async_set(HALL, "on", attrs)
     await hass.async_block_till_done()
-    assert hass.states.get(HALL).attributes["brightness"] == 128
+    assert "it was on at 50 %, 2700 K, now it is on at 100 %, 2700 K" in _back(hass, HALL)
+    assert len(home.calls) == calls
     assert hass_storage.get("watt_hound.calibration.cal") is None
 
 
@@ -524,15 +553,15 @@ async def test_light_returns_while_others_are_restored(
     hass.states.async_set(HALL, "off", hall)
     await _run(hass, freezer, cal)
     await hass.async_block_till_done()
-    assert hass.states.get(HALL).state == "on"
-    assert hass.states.get(HALL).attributes["brightness"] == 128
+    assert "it was on at 50 %, 2700 K, now it is off" in _back(hass, HALL)
+    assert hass.states.get(HALL).state == "off"
     assert hass_storage.get("watt_hound.calibration.cal") is None
 
 
 async def test_returned_light_waits_for_running_calibration(
     hass: HomeAssistant, hass_storage, freezer
 ) -> None:
-    """Another light runs: the saved one survives it and is restored afterwards."""
+    """Another light runs: the saved one survives it and is reported afterwards."""
     home, entry = await _setup(hass, hass_storage, partners=False)
     assert await hass.config_entries.async_unload(entry.entry_id)
     _interrupted(hass_storage, {HALL: HALL_BEFORE})
@@ -542,15 +571,16 @@ async def test_returned_light_waits_for_running_calibration(
     await hass.async_block_till_done()
     cal = _calibration(hass, entry)
     await _start(hass, "button.wardrobe_calibrate")
-    assert set(hass_storage["watt_hound.calibration.cal"]["data"]["entities"]) == {HALL, WARDROBE}
+    saved = hass_storage["watt_hound.calibration.cal"]["data"]
+    assert (set(saved["entities"]), set(saved["away"])) == ({WARDROBE}, {HALL})
 
     hass.states.async_set(HALL, "off", hall)
     await hass.async_block_till_done()
     assert cal.running
-    assert all(c.data["entity_id"] != HALL for c in home.calls)
     await _run(hass, freezer, cal)
     await hass.async_block_till_done()
-    assert hass.states.get(HALL).attributes["brightness"] == 100
+    assert "it was on at 39 %, 3000 K, now it is off" in _back(hass, HALL)
+    assert all(c.data["entity_id"] != HALL for c in home.calls)
     assert hass_storage.get("watt_hound.calibration.cal") is None
 
 
