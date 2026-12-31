@@ -122,7 +122,7 @@ class StopCalibrationButton(ButtonEntity):
 
 
 class CalibrateButton(ButtonEntity):
-    """Calibrate a light (and its synced partners): press twice to start."""
+    """Calibrate a light (and its synced partners): shows the plan to confirm."""
 
     _attr_has_entity_name = True
     _attr_name = "Calibrate"
@@ -141,7 +141,7 @@ class CalibrateButton(ButtonEntity):
         )
 
     async def async_press(self) -> None:
-        self._coordinator.calibration.press(self._tracked_entity_id)
+        await self._coordinator.calibration.async_press(self._tracked_entity_id, self._context)
 
 
 class ResetButton(ButtonEntity):

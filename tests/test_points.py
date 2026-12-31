@@ -163,6 +163,33 @@ async def test_sub_meter_unavailable(hass: HomeAssistant, freezer) -> None:
     assert _attrs(hass, "hall")["sample_count"] == 5  # its phase still measures
 
 
+async def test_sub_meter_below_a_sub_meter(hass: HomeAssistant, freezer) -> None:
+    """Three levels: the entity shows the lowest one that saw the step."""
+    await _setup(hass, subs=[UV_OG, UV_EG], parents={UV_OG: [L1], UV_EG: [UV_OG]})
+    point = hass.states.get("sensor.kitchen_measuring_point")
+    assert point.state == "unknown"  # nothing measured yet
+    assert point.attributes["points"] == [] and point.attributes["measurements"] == 0
+
+    await _toggle(hass, freezer, "light.kitchen", {L1: 60, UV_OG: 60, UV_EG: 60})
+    await _toggle(hass, freezer, "light.hall", {L1: 40, UV_OG: 40})
+    assert hass.states.get("sensor.kitchen_measuring_point").state == "UV EG"
+    assert hass.states.get("sensor.hall_measuring_point").state == "UV OG"
+    assert _attrs(hass, "kitchen")["phase"] == "phase a power"
+
+
+async def test_sub_meter_removed_from_options(hass: HomeAssistant, freezer) -> None:
+    """The device falls back to the next point up, its values stay."""
+    entry = await _setup(hass, subs=[UV_OG], parents={UV_OG: [L1]})
+    await _toggle(hass, freezer, "light.kitchen", {L1: 60, UV_OG: 60})
+    assert hass.states.get("sensor.kitchen_measuring_point").state == "UV OG"
+    hass.config_entries.async_update_entry(entry, options={**entry.data, CONF_SUB_METERS: []})
+    await hass.async_block_till_done()
+    point = hass.states.get("sensor.kitchen_measuring_point")
+    assert point.state == "phase a power"
+    assert "UV OG" not in point.attributes["seen_by"]
+    assert float(hass.states.get("sensor.kitchen_learned_power").state) == 60.0
+
+
 async def test_options_sub_meters_and_parents(hass: HomeAssistant) -> None:
     entry = await _setup(hass)
     _meters(hass, BASE)
@@ -214,6 +241,33 @@ def test_topology() -> None:
     assert topo.disturbs(None, frozenset([L2]))
     assert topo.single_chain(UV_EG)
     assert not topo.single_chain("sensor.three_phase")
+
+
+def test_topology_with_a_loop() -> None:
+    """Two sub-meters set as each other's parent: no endless loop."""
+    topo = Topology([L1], [UV_OG, UV_EG], {UV_OG: [UV_EG], UV_EG: [UV_OG]})
+    assert topo.ancestors(UV_OG) == {UV_EG}
+    assert topo.ancestors(UV_EG) == {UV_OG}
+
+
+def test_seen_needs_the_mains() -> None:
+    """Only a sub-meter moved: the strongest mains sensor is taken instead."""
+    topo = Topology([L1, L2], [UV_OG], {UV_OG: [L1]})
+    assert topo.seen({L1: 0.4, L2: 0.0, UV_OG: 60.0}, +1) == {L1}
+    assert topo.seen({L1: -60.0, L2: 0.0, UV_OG: -60.0}, -1) == {L1, UV_OG}
+
+
+def test_location_needs_agreement() -> None:
+    topo = Topology([L1, L2], [UV_OG], {UV_OG: [L1]})
+    stats = DeviceStats("light.a")
+    stats.add_point_votes([L1, UV_OG], topo.points)
+    assert stats.location(topo) is None  # one measurement is not enough
+    other = DeviceStats("light.a")
+    for _ in range(9):
+        other.add_point_votes([L1], topo.points)
+    stats.merge_points(other)
+    assert stats.point_samples == 10
+    assert stats.location(topo) == {L1}  # UV OG saw 1 of 10
 
 
 def test_votes_from_before_measuring_points() -> None:

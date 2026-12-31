@@ -8,6 +8,11 @@ version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
 - Night consumption: WattHound finds the night from your lights and shows how much the house uses per hour in it (`sensor.watthound_night_consumption`). Unlike the base load, this shows devices that run longer than they used to, like an iced-up freezer.
 - The morning summary tells you once when the night consumption rose compared with some weeks ago. The threshold (20 W) can be changed under *Configure → Base load watchdog*. The first comparison needs 21 nights.
 
+## 0.11.2
+- Calibration is confirmed in a dialog: *Calibrate* shows the plan under *Settings → Repairs*, and the run starts when an administrator confirms it there within 10 minutes. The second press is gone.
+- Automations and add-ons can no longer press *Calibrate*, only signed-in Home Assistant users.
+- Fix: a light that was unreachable when a calibration ended, or after a restart in the middle of one, was reported as restored although nothing had happened. WattHound now names the light and its previous state and tells you when it is back. It does not switch the light later by itself.
+
 ## 0.11.1
 - Fix: the settings of the base load watchdog were empty when opening *Configure*, although they were saved. The section now shows the saved values (or the defaults) and is open from the start.
 

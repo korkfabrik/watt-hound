@@ -70,7 +70,7 @@
 - The notification counts learned measurements also when a run stops, and says why measurements failed (no change on the meter, other devices switching, with their names)
 
 ## Done in 0.8.0
-- Calibration: button per enabled light (opt-in list in the options), started by pressing twice within 2 minutes after the plan notification; synced partners are calibrated in the same run
+- Calibration: button per enabled light (opt-in list in the options), started by confirming the plan in a dialog under Repairs (since 0.11.2, before: pressing twice); synced partners are calibrated in the same run
 - Always starts at 100 % with 60 s warm-up; dimmable lights optionally in all ranges (dimming chain 100/65/40/15 % plus on/off checks at 15 %), `transition: 0`
 - Selected sync automations are paused and always switched back on; full state (on/off, brightness, colour) restored, also after an HA restart mid-run
 - Stops on manual operation, unavailable light or meter, too many spoilt measurements, stop button and limits (8 lights, 160 actions, 45 min); every action in the logbook

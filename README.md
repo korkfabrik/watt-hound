@@ -321,8 +321,8 @@ Some values can only be estimated from everyday use: lights that always switch t
 
 **Run:**
 
-1. Press *Calibrate* on a light. A notification shows the plan: which lights (the light plus the lights it is synced with, if they are enabled too), how many switch actions, about how long, and which automations are paused.
-2. Press *Calibrate* again within 2 minutes to start.
+1. Press *Calibrate* on a light. The plan appears under *Settings → Repairs*, and a notification links to it: which lights (the light plus the lights it is synced with, if they are enabled too), how many switch actions, about how long, and which automations are paused.
+2. Open the entry and confirm it within 10 minutes. Only then the run starts. Home Assistant lets only administrators confirm. The press itself must come from a signed-in user (dashboard, app): automations and add-ons are refused, and no button press can confirm the dialog.
 3. Each light first goes to 100 % for a 60 s warm-up (LED drivers drift while warming), then is switched on and off alone, with at least 5 s between actions. After each action WattHound waits until the meter shows the change (many meters report a few seconds late), at most 15 s. Dimmable lights with *all ranges* are dimmed down step by step (`transition: 0`), plus a few direct runs at 15 % as a check. Expect about 2 min per light, 4 min with all ranges, longer with a slow meter; the plan notification shows the estimate.
 4. A notification reports the result. Every light is back as before: on/off, brightness and colour.
 
@@ -334,6 +334,7 @@ Some values can only be estimated from everyday use: lights that always switch t
 - Limits: at most 8 lights, 160 switch actions and 45 minutes per run.
 - Every action shows up in the logbook as *WattHound*.
 - If Home Assistant restarts during a run, the previous state is restored at the next start.
+- A light that drops out and cannot be restored is not switched later. The notification names it with its previous state, and another one tells you when it is back. Paused automations are switched back on as soon as they are reachable.
 
 Calibrated measurements count like normal clean ones and go into the brightness ranges.
 
