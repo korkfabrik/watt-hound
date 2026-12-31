@@ -24,6 +24,7 @@ from .const import (
 from .calibration import Calibration
 from .coordinator import PowerLearnerCoordinator
 from .history import HistoryResult, async_learn_from_history
+from .suggest import CalibrationAdvisor
 from .timing import async_analyse_timing, timing_message
 from .watchdog import Watchdog
 
@@ -42,6 +43,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     )
     await coordinator.async_setup()
     coordinator.calibration = Calibration(hass, entry, coordinator)
+    coordinator.advisor = CalibrationAdvisor(hass, coordinator)
+    coordinator.advisor.async_setup()
     coordinator.watchdog = Watchdog(hass, entry.entry_id, coordinator)
     await coordinator.watchdog.async_setup()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = coordinator
@@ -85,6 +88,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
     if unload_ok:
         coordinator: PowerLearnerCoordinator = hass.data[DOMAIN].pop(entry.entry_id)
+        coordinator.advisor.async_unload()
         await coordinator.calibration.async_unload()
         await coordinator.watchdog.async_unload()
         await coordinator.async_unload()
@@ -108,6 +112,11 @@ async def async_remove_config_entry_device(
     tracked = {ident[1] for ident in device_entry.identifiers if ident[0] == DOMAIN}
     if entry.entry_id in tracked:
         return False  # the "WattHound" overview device belongs to the entry itself
+    coordinator: PowerLearnerCoordinator | None = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if coordinator is not None:
+        numbers = {coordinator.group_number(ident) for ident in tracked} - {None}
+        if numbers:  # a group: no light to exclude, and it would come back at once
+            return not numbers & coordinator.sync_groups.groups.keys()
     if tracked:
         config = {**entry.data, **entry.options}
         excluded = set(config.get(CONF_EXCLUDED_ENTITIES) or []) | tracked

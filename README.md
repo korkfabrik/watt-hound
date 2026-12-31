@@ -81,7 +81,18 @@ Lights switched together by an automation (entrance switch → wardrobe and hall
 
 The *Learned Power* sensor says where its value comes from (attribute `source`): `measured` (alone), `solved` (calculated exactly from group measurements) or `estimated` (share of a sum). `synced_with` lists the devices it usually switches with. The dashboard marks calculated values with ≈.
 
-To make an estimated share exact, switch one of the lights on its own a few times.
+To make an estimated share exact, switch one of the lights on its own a few times, or [calibrate](#calibration) the group.
+
+### Groups
+
+Devices that switch together at least 80 % of the time, each with the other, form a **group**. WattHound finds groups by itself, there is nothing to set up. Each group is a WattHound device, e.g. *Group Entrance, Wardrobe*, and you can rename it.
+
+- `sensor.group_entrance_wardrobe_group_power` – the sum of the members' learned power, unknown while one of them is not learned. Attributes: `members` with power, source and confidence, `lowest_confidence`, `calibration_suggested`.
+- `button.group_entrance_wardrobe_calibrate` – [calibrates](#calibration) the group. Only there if at least one member is enabled for calibration.
+- There is no energy sensor: the members already count their energy.
+- A light that is often switched alone as well is no member. It is measured alone then, and the others follow from the sum.
+- A pair comes apart when it switches together less than 60 % of the time, about 20 switch actions after you changed the automation. The device of a group that fell apart is unavailable and is removed with the next start.
+- A group keeps its entities when a member joins or leaves; its name is updated with the next start.
 
 ### Learning from history
 
@@ -192,6 +203,7 @@ Attributes of the *Learned Power* sensor:
 - `confidence` – 0.0 to 1.0: rises with the number of measurements, falls with their spread around the median (per brightness range for dimmable lights) and with their age (measurements older than 30 days count less, down to half at 180 days). Values calculated from group measurements are capped: 80 % for `solved`, 30 % for `estimated`
 - `source` – `measured`, `solved` or `estimated`, see [Synced lights](#synced-lights)
 - `synced_with` – devices that switch in the same moment as this one at least 80 % of the time
+- `calibration_suggested` – why a [calibration](#calibration) would help, else `null`
 - `group_measurements` – moments measured together with other devices
 - `sample_count` – total clean samples collected
 - `on_delta_avg` – average measured delta on turn-on
@@ -321,7 +333,8 @@ Some values can only be estimated from everyday use: lights that always switch t
 
 **Run:**
 
-1. Press *Calibrate* on a light. The plan appears under *Settings → Repairs*, and a notification links to it: which lights (the light plus the lights it is synced with, if they are enabled too), how many switch actions, about how long, and which automations are paused.
+1. Press *Calibrate* on a light or on a [group](#groups). The plan appears under *Settings → Repairs*, and a notification links to it: which lights (the light plus the lights it is synced with, if they are enabled too), how many switch actions, about how long, and which automations are paused.
+   For a group the run takes all members enabled for calibration. The plan names those left out: not enabled, not available, or no room left in this run (then calibrate again afterwards; the least known lights go first).
 2. Open the entry and confirm it within 10 minutes. Only then the run starts. Home Assistant lets only administrators confirm. The press itself must come from a signed-in user (dashboard, app): automations and add-ons are refused, and no button press can confirm the dialog.
 3. Each light first goes to 100 % for a 60 s warm-up (LED drivers drift while warming), then is switched on and off alone, with at least 5 s between actions. After each action WattHound waits until the meter shows the change (many meters report a few seconds late), at most 15 s. Dimmable lights with *all ranges* are dimmed down step by step (`transition: 0`), plus a few direct runs at 15 % as a check. Expect about 2 min per light, 4 min with all ranges, longer with a slow meter; the plan notification shows the estimate.
 4. A notification reports the result. Every light is back as before: on/off, brightness and colour.
@@ -336,7 +349,9 @@ Some values can only be estimated from everyday use: lights that always switch t
 - If Home Assistant restarts during a run, the previous state is restored at the next start.
 - A light that drops out and cannot be restored is not switched later. The notification names it with its previous state, and another one tells you when it is back. Paused automations are switched back on as soon as they are reachable.
 
-Calibrated measurements count like normal clean ones and go into the brightness ranges.
+Calibrated measurements count like normal clean ones and go into the brightness ranges. After a group's run the notification compares the sum of the single values with what the group drew when switched together.
+
+**Suggestions:** WattHound suggests a calibration for a device that is enabled for it, has switched at least 10 times and still has a confidence below 60 %. Lamps too small for the meter's noise are left out, and so is a device calibrated in the last 30 days. You see the reason in the attribute `calibration_suggested` and in the dashboard, and get a notification at 10:00, at most once a week and only if there is something new. Nothing starts until you press the button and confirm the plan.
 
 ---
 

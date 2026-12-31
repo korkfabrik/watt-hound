@@ -39,6 +39,12 @@
 - Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
 - Learning from history uses the same rules
 
+## Done in 0.13.0
+- Groups of synced devices, found by WattHound (pairs from 80 % both ways, apart below 60 %, connected pairs form a group): own device with the sum of the learned power, no energy sensor (would count twice)
+- Calibration button per group: all enabled members in one run, least known first, the plan names who is left out; result compared with the group's measured sum
+- Calibration suggested below 60 % confidence (enabled devices, 10+ switch actions, not if the noise is the reason, not within 30 days after a run): attribute, dashboard, one notification a week at most; no event, nothing starts by itself
+- Counts behind `synced_with` fade, so changed automations show after about 20 switch actions
+
 ## Done in 0.12.0
 - Night consumption: the night is found from the lights (between sunset and sunrise), its value is the typical hour, sensor `sensor.watthound_night_consumption`
 - Slow rise: the last 7 nights against nights 4 to 8 weeks ago, reported once with the morning summary
@@ -75,7 +81,6 @@
 - Selected sync automations are paused and always switched back on; full state (on/off, brightness, colour) restored, also after an HA restart mid-run
 - Stops on manual operation, unavailable light or meter, too many spoilt measurements, stop button and limits (8 lights, 160 actions, 45 min); every action in the logbook
 - CI guard: the only service-call site is the calibration, and no service is called while learning
-- Open: suggest calibration at low confidence
 
 ## Safety principles (apply to every feature)
 - WattHound observes only. It never switches anything on its own. The only exception is a calibration run started manually by the user

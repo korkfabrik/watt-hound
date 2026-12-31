@@ -37,6 +37,7 @@ from .const import (
     COMPANION_MIN_EVENTS,
     COMPANION_SHARE,
     COMPANION_WINDOW,
+    SYNC_WINDOW,
 )
 
 if TYPE_CHECKING:
@@ -131,6 +132,7 @@ class DeviceStats:
     switch_count: int = 0
     partners: dict[str, int] = field(default_factory=dict)
     group_count: int = 0  # measurements together with other devices
+    calibrated_ts: Optional[str] = None  # last calibration run
     # Untracked devices and foreign power sensors that moved during a
     # measurement, out of companion_checks measurements
     companions: dict[str, int] = field(default_factory=dict)
@@ -177,6 +179,7 @@ class DeviceStats:
         self.reference_pairs.clear()
         self.dirty_count = 0
         self.group_count = 0
+        self.calibrated_ts = None
         self.last_clean_ts = None
 
     # ------------------------------------------------------------------
@@ -188,6 +191,18 @@ class DeviceStats:
         self.switch_count += 1
         for other in partners:
             self.partners[other] = self.partners.get(other, 0) + 1
+        self.fade_partners()
+
+    def fade_partners(self) -> None:
+        """Halve large counts, so a changed automation shows after some switching."""
+        while self.switch_count >= SYNC_WINDOW:
+            self.switch_count //= 2
+            self.partners = {k: n // 2 for k, n in self.partners.items() if n > 1}
+
+    def synced_share(self, other: str, min_events: int) -> float:
+        """How often `other` switched when this one did, 0 if too few events."""
+        n = self.partners.get(other, 0)
+        return n / self.switch_count if n >= min_events and self.switch_count else 0.0
 
     def synced_with(self, min_share: float, min_events: int) -> list[str]:
         """Devices that switch together with this one most of the time."""
@@ -483,6 +498,7 @@ class DeviceStats:
             "switch_count": self.switch_count,
             "partners": self.partners,
             "group_count": self.group_count,
+            "calibrated_ts": self.calibrated_ts,
             "companions": self.companions,
             "companion_checks": self.companion_checks,
         }
@@ -516,6 +532,7 @@ class DeviceStats:
         obj.switch_count = int(data.get("switch_count", 0))
         obj.partners = {str(k): int(v) for k, v in (data.get("partners") or {}).items()}
         obj.group_count = int(data.get("group_count", 0))
+        obj.calibrated_ts = data.get("calibrated_ts")
         obj.companions = {str(k): int(v) for k, v in (data.get("companions") or {}).items()}
         obj.companion_checks = int(data.get("companion_checks", 0))
         return obj

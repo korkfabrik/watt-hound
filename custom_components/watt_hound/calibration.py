@@ -1,7 +1,8 @@
 """
 Calibration: the only time WattHound switches anything.
 
-Started by hand only: press *Calibrate* on a light's WattHound device, read
+Started by hand only: press *Calibrate* on the WattHound device of a light or
+of a group (synced.py), read
 the plan and confirm it in a dialog under Settings → Repairs (repairs.py)
 within CAL_CONFIRM_SECONDS. A press counts only with a signed-in user behind
 it, automations are refused; the dialog is for administrators only and no
@@ -9,9 +10,10 @@ button press can confirm it. Nothing else in WattHound calls a service (a test
 checks that).
 
 A run:
-  1. Plan: the light plus the lights it usually switches together with, as far
-     as they are enabled for calibration. Steps, switch actions and duration
-     are shown before the start; limits on lights, switch actions and time.
+  1. Plan: the light plus the lights it usually switches together with, or the
+     members of the group, as far as they are enabled for calibration. Steps,
+     switch actions and duration are shown before the start; limits on lights,
+     switch actions and time. The plan names the lights that are left out.
   2. Save the previous state (on/off, brightness, colour) and the paused
      automations to disk, before anything is switched.
   3. Pause the automations selected in the options (only those that are on).
@@ -40,6 +42,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
@@ -109,6 +112,12 @@ _COLOUR_ATTRS = {
 }
 
 
+# Why a light is left out of a run
+SKIP_DISABLED = "not enabled for calibration"
+SKIP_UNAVAILABLE = "not available"
+SKIP_FULL = "no room left in this run"
+
+
 class _Abort(Exception):
     """Stop the run; the message says why."""
 
@@ -147,6 +156,8 @@ class Plan:
     switches: int = 0
     seconds: float = 0.0
     dimmable: set[str] = field(default_factory=set)
+    skipped: dict[str, str] = field(default_factory=dict)  # left out: SKIP_… reason
+    members: list[str] = field(default_factory=list)  # the group, if it is one
 
 
 def is_dimmable(state: State | None) -> bool:
@@ -250,31 +261,73 @@ class Calibration:
         entities = [entity_id] + [
             e for e in self.coordinator.synced_with(entity_id) if self.enabled(e)
         ]
-        entities = list(dict.fromkeys(entities))[:CAL_MAX_ENTITIES]
         for e in entities:
-            state = self.hass.states.get(e)
-            if state is None or state.state not in (STATE_ON, STATE_OFF):
+            if not self._available(e):
                 return f"{self._name(e)} is not available."
+        return self._fill_plan(entities)
+
+    def make_group_plan(self, number: int) -> Plan | str:
+        """The run for a group, least known lights first."""
+        members = self.coordinator.sync_groups.groups.get(number)
+        if not members:
+            return "This group does not exist any more."
+        skipped = {}
+        entities = []
+        for e in members:
+            if not self.enabled(e):
+                skipped[e] = SKIP_DISABLED
+            elif not self._available(e):
+                skipped[e] = SKIP_UNAVAILABLE
+            else:
+                entities.append(e)
+        if not entities:
+            reasons = ", ".join(f"{self._name(e)} ({why})" for e, why in skipped.items())
+            return f"No light of the group can be calibrated: {reasons}."
+        entities.sort(key=self.coordinator.confidence_of)
+        plan = self._fill_plan(entities)
+        if isinstance(plan, Plan):
+            plan.skipped = {**skipped, **plan.skipped}
+            plan.members = list(members)
+        return plan
+
+    def _fill_plan(self, entities: list[str]) -> Plan | str:
+        """Steps for the lights in this order, as many as one run may hold."""
         if self.coordinator.house_power() is None:
             return "The power sensor has no value."
         automations = [
             a for a in self._config.get(CONF_CAL_AUTOMATIONS) or []
             if a.startswith("automation.") and (s := self.hass.states.get(a)) and s.state == STATE_ON
         ]
-        plan = Plan(entities, {}, automations)
-        for e in entities:
+        plan = Plan([], {}, automations)
+        for e in dict.fromkeys(entities):
             dimmable = is_dimmable(self.hass.states.get(e))
+            steps = plan_steps(dimmable, self.all_levels)
+            # Plus: switch off before, restore after
+            switches = plan.switches + len(steps) + 2
+            seconds = plan.seconds + sum(self.step_seconds + s.wait for s in steps)
+            seconds += self.step_seconds
+            if (
+                len(plan.entities) >= CAL_MAX_ENTITIES
+                or switches > CAL_MAX_SWITCHES
+                or seconds > CAL_TIME_LIMIT
+            ):
+                plan.skipped[e] = SKIP_FULL
+                continue
+            plan.entities.append(e)
+            plan.steps[e] = steps
+            plan.switches, plan.seconds = switches, seconds
             if dimmable:
                 plan.dimmable.add(e)
-            steps = plan_steps(dimmable, self.all_levels)
-            plan.steps[e] = steps
-            plan.switches += len(steps)
-            plan.seconds += sum(self.step_seconds + s.wait for s in steps)
-        plan.switches += 2 * len(entities)  # switch off before, restore after
-        plan.seconds += self.step_seconds * len(entities)
-        if plan.switches > CAL_MAX_SWITCHES or plan.seconds > CAL_TIME_LIMIT:
-            return "Too many lights for one run. Calibrate fewer lights at once."
+        if not plan.entities:
+            return "One light alone needs more than a run may take."
         return plan
+
+    def _available(self, entity_id: str) -> bool:
+        state = self.hass.states.get(entity_id)
+        return state is not None and state.state in (STATE_ON, STATE_OFF)
+
+    def _skipped_names(self, plan: Plan, why: str) -> str:
+        return ", ".join(self._name(e) for e, reason in plan.skipped.items() if reason == why)
 
     def _describe_lights(self, plan: Plan) -> str:
         return ", ".join(
@@ -287,8 +340,18 @@ class Calibration:
 
     def _describe(self, plan: Plan) -> str:
         paused = ", ".join(self._name(a) for a in plan.automations) or "none"
+        if not plan.automations and len(plan.entities) + len(plan.skipped) > 1:
+            paused += (
+                ". If an automation switches these lights together, select it under "
+                "*WattHound → Configure* first, or it will disturb the run"
+            )
+        left_out = "".join(
+            f"**Left out, {why}:** {names}\n\n"
+            for why in (SKIP_DISABLED, SKIP_UNAVAILABLE, SKIP_FULL)
+            if (names := self._skipped_names(plan, why))
+        )
         return (
-            f"**Lights:** {self._describe_lights(plan)}\n\n"
+            f"**Lights:** {self._describe_lights(plan)}\n\n{left_out}"
             f"**Switch actions:** {plan.switches}, about {round(plan.seconds / 60)} min "
             f"(warm-up at 100 % first)\n\n"
             f"**Automations paused meanwhile:** {paused}\n\n"
@@ -311,6 +374,18 @@ class Calibration:
         return user is not None and not user.system_generated
 
     async def async_press(self, entity_id: str, context: Context | None) -> None:
+        """*Calibrate* of a light. Starts nothing, see _offer."""
+        await self._offer(context, lambda: self.make_plan(entity_id), self._name(entity_id))
+
+    async def async_press_group(self, number: int, context: Context | None) -> None:
+        """*Calibrate* of a group. Starts nothing, see _offer."""
+        await self._offer(
+            context, lambda: self.make_group_plan(number), self.coordinator.group_name(number)
+        )
+
+    async def _offer(
+        self, context: Context | None, make_plan: Callable[[], Plan | str], name: str
+    ) -> None:
         """Show the plan and offer it for confirmation; starts nothing."""
         if context is None or not await self._by_hand(context):
             raise ServiceValidationError(
@@ -324,7 +399,7 @@ class Calibration:
             )
             return
         self._drop_pending()
-        plan = self.make_plan(entity_id)
+        plan = make_plan()
         if isinstance(plan, str):
             self._notify(f"Calibration not possible: {plan}")
             return
@@ -337,13 +412,18 @@ class Calibration:
             is_fixable=True,
             is_persistent=False,  # gone after a restart, like the plan
             severity=ir.IssueSeverity.WARNING,
-            translation_key="confirm_calibration",
+            translation_key=(
+                "confirm_calibration_partial" if plan.skipped else "confirm_calibration"
+            ),
             translation_placeholders={
-                "light": self._name(entity_id),
+                "light": name,
                 "lights": self._describe_lights(plan),
                 "switches": str(plan.switches),
                 "minutes": str(round(plan.seconds / 60)),
                 "automations": ", ".join(self._name(a) for a in plan.automations) or "–",
+                "disabled": self._skipped_names(plan, SKIP_DISABLED) or "–",
+                "unavailable": self._skipped_names(plan, SKIP_UNAVAILABLE) or "–",
+                "full": self._skipped_names(plan, SKIP_FULL) or "–",
             },
         )
         self._notify(
@@ -385,11 +465,7 @@ class Calibration:
 
     def _unavailable(self, plan: Plan) -> str | None:
         """A light of the plan that dropped out since."""
-        for e in plan.entities:
-            state = self.hass.states.get(e)
-            if state is None or state.state not in (STATE_ON, STATE_OFF):
-                return e
-        return None
+        return next((e for e in plan.entities if not self._available(e)), None)
 
     @callback
     def start(self, plan: Plan) -> None:
@@ -477,6 +553,7 @@ class Calibration:
             for e in plan.entities:
                 self.current = e
                 await self._calibrate(e, plan)
+                self.coordinator.mark_calibrated(e)
         except _Abort as err:
             reason = str(err)
         except Exception:  # noqa: BLE001
@@ -497,6 +574,12 @@ class Calibration:
         self.coordinator.calibration_done()
         result = "; ".join(self._result(e) for e in plan.entities)
         if reason is None:
+            if check := self.coordinator.group_check(plan.members):
+                together, single = check
+                result += (
+                    f". Switched together the group changed the meter by {together:g} W, "
+                    f"the single values add up to {single:g} W"
+                )
             self._notify(f"Calibration finished. {result}. {self._restored_text(*left)}")
         else:
             self._notify(
@@ -553,6 +636,7 @@ class Calibration:
                 failed[why] += 1
                 current = None
                 if sum(failed.values()) > CAL_MAX_DISTURBED:
+                    self.coordinator.mark_calibrated(entity_id)  # no use suggesting it again soon
                     raise _Abort(f"too many measurements failed ({self._failures(failed)})")
             elif step.action == "dim":
                 if current is not None:

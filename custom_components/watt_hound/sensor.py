@@ -54,6 +54,7 @@ from .const import (
     ATTR_ACCURACY,
     ATTR_CONFIDENCE,
     ATTR_DIRTY_COUNT,
+    ATTR_CALIBRATION_SUGGESTED,
     ATTR_GROUP_COUNT,
     ATTR_LAST_CLEAN,
     ATTR_MEASURING_POINT,
@@ -81,6 +82,7 @@ ON_TIME_SUFFIX = "_on_time"
 MEASURING_POINT_SUFFIX = "_measuring_point"
 RESET_SUFFIX = "_reset"  # button.py
 CALIBRATE_SUFFIX = "_calibrate"  # button.py
+GROUP_NAMES = 3  # members named in the name of a group
 DEVICE_SUFFIXES = (
     ESTIMATED_SUFFIX, ENERGY_SUFFIX, ON_TIME_SUFFIX, MEASURING_POINT_SUFFIX, RESET_SUFFIX,
     CALIBRATE_SUFFIX,
@@ -139,6 +141,54 @@ async def async_setup_entry(
 
     # Once HA has fully started, every entity has a state: clean up and add
     entry.async_on_unload(async_at_started(hass, _refresh))
+
+    known_groups: set[int] = set()
+
+    @callback
+    def _add_groups() -> None:
+        new = [n for n in coordinator.sync_groups.groups if n not in known_groups]
+        if new:
+            known_groups.update(new)
+            async_add_entities([GroupPowerSensor(coordinator, n) for n in new])
+
+    @callback
+    def _groups_started(hass: HomeAssistant) -> None:
+        """Only now: the group's name is made of its members' names."""
+        _async_remove_old_groups(hass, entry, coordinator)
+        _add_groups()
+        entry.async_on_unload(coordinator.register_update_callback(_add_groups))
+
+    entry.async_on_unload(async_at_started(hass, _groups_started))
+
+
+@callback
+def _async_remove_old_groups(
+    hass: HomeAssistant, entry: ConfigEntry, coordinator: PowerLearnerCoordinator
+) -> None:
+    """Remove the devices of groups that fell apart."""
+    dev_reg = dr.async_get(hass)
+    for device in dr.async_entries_for_config_entry(dev_reg, entry.entry_id):
+        numbers = {coordinator.group_number(i[1]) for i in device.identifiers if i[0] == DOMAIN}
+        numbers.discard(None)
+        if numbers and not numbers & coordinator.sync_groups.groups.keys():
+            dev_reg.async_update_device(device.id, remove_config_entry_id=entry.entry_id)
+
+
+def group_device_info(coordinator: PowerLearnerCoordinator, number: int) -> DeviceInfo:
+    """The WattHound device of a group, named after its members."""
+    names = [
+        _friendly_name(coordinator.hass, e) for e in coordinator.sync_groups.groups[number]
+    ]
+    members = ", ".join(names[:GROUP_NAMES])
+    if len(names) > GROUP_NAMES:
+        members += f" +{len(names) - GROUP_NAMES}"
+    return DeviceInfo(
+        identifiers={(DOMAIN, coordinator.group_identifier(number))},
+        translation_key="synced_group",
+        translation_placeholders={"members": members},
+        manufacturer="WattHound",
+        model="Synced group",
+    )
 
 
 @callback
@@ -296,6 +346,7 @@ class PowerLearnerSensor(_WattHoundSensor):
             ATTR_SOURCE: self._coordinator.source_of(entity_id),
             ATTR_SYNCED_WITH: self._coordinator.synced_with(entity_id),
             ATTR_GROUP_COUNT: self._coordinator.group_measurements(entity_id),
+            ATTR_CALIBRATION_SUGGESTED: self._coordinator.advisor.reason(entity_id),
             **self._phase_attributes(),
             **self._brightness_attributes(stats),
             **self._reference_attributes(stats),
@@ -621,6 +672,63 @@ class NightConsumptionSensor(BaseLoadSensor):
             "by_point": {
                 self._coordinator.point_name(p): values[p]
                 for p in self._coordinator.points if p in values
+            },
+        }
+
+
+class GroupPowerSensor(SensorEntity):
+    """Learned power of a group of devices that switch together.
+
+    No energy sensor: the members count theirs. No attribute `confidence` or
+    `tracked_entity` either, the dashboard would take the group for a device.
+    """
+
+    _attr_has_entity_name = True
+    _attr_name = "Group Power"
+    _attr_icon = "mdi:lightbulb-group"
+    _attr_device_class = SensorDeviceClass.POWER
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfPower.WATT
+    _attr_suggested_display_precision = 1
+    _attr_should_poll = False
+
+    def __init__(self, coordinator: PowerLearnerCoordinator, number: int) -> None:
+        self._coordinator = coordinator
+        self._number = number
+        self._attr_unique_id = f"{coordinator.group_identifier(number)}_power"
+        self._attr_device_info = group_device_info(coordinator, number)
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(
+            self._coordinator.register_update_callback(self.async_write_ha_state)
+        )
+
+    @property
+    def available(self) -> bool:
+        return self._number in self._coordinator.sync_groups.groups
+
+    @property
+    def native_value(self) -> Optional[float]:
+        return self._coordinator.group_power(self._number)
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        c = self._coordinator
+        members = c.sync_groups.groups.get(self._number, [])
+        return {
+            "members": [
+                {
+                    "entity_id": e,
+                    "name": _friendly_name(self.hass, e),
+                    "power": c.learned_power(e),
+                    "source": c.source_of(e),
+                    "confidence": c.confidence_of(e),
+                }
+                for e in members
+            ],
+            "lowest_confidence": min((c.confidence_of(e) for e in members), default=None),
+            ATTR_CALIBRATION_SUGGESTED: {
+                e: why for e in members if (why := c.advisor.reason(e)) is not None
             },
         }
 
