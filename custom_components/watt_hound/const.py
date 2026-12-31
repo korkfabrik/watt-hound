@@ -175,7 +175,7 @@ CAL_MAX_DISTURBED = 6  # failed measurements before giving up
 CAL_METER_TIMEOUT = 15.0  # s to wait for the meter to show a switch action
 CAL_SETTLE = 2.0  # s after the meter showed it, for late phases and drivers
 CAL_STEP_ESTIMATE = 8.0  # s per measured step, for the plan's duration
-CAL_CONFIRM_SECONDS = 120  # second press of Calibrate within this time starts
+CAL_CONFIRM_SECONDS = 600  # the plan can be confirmed in the dialog this long
 CAL_BRIGHTNESS_TOLERANCE = 13  # of 255: a light reporting this close is fine
 
 # Accuracy check: learned/reference outside this band hints at the timing
