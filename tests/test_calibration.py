@@ -625,7 +625,7 @@ async def test_switch_limit(hass: HomeAssistant, hass_storage, freezer, monkeypa
 
 
 async def test_plan_limits(hass: HomeAssistant, hass_storage, monkeypatch) -> None:
-    """Exactly at the limit is fine, one more is refused."""
+    """Exactly at the limit is fine, one more is left out by name."""
     home, entry = await _setup(hass, hass_storage)
     cal = _calibration(hass, entry)
     plan = cal.make_plan(HALL)
@@ -635,7 +635,11 @@ async def test_plan_limits(hass: HomeAssistant, hass_storage, monkeypatch) -> No
             patch.setattr(calibration, limit, value)
             assert not isinstance(cal.make_plan(HALL), str)
             patch.setattr(calibration, limit, value - 1)
-            assert "Too many lights for one run" in cal.make_plan(HALL)
+            smaller = cal.make_plan(HALL)
+            assert smaller.entities == [HALL]
+            assert smaller.skipped == {WARDROBE: calibration.SKIP_FULL}
+            patch.setattr(calibration, limit, 1)
+            assert "more than a run may take" in cal.make_plan(HALL)
     monkeypatch.setattr(calibration, "CAL_MAX_ENTITIES", 1)
     assert cal.make_plan(HALL).entities == [HALL]
 

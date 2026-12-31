@@ -94,7 +94,7 @@ views:
                 {%- set c = state_attr(e, 'confidence') %}
                 {%- if c is not none and c < 0.6 %}
                   {%- set t = state_attr(e, 'tracked_entity') %}
-                  {%- set ns.rows = ns.rows + [dict(name=state_attr(t, 'friendly_name') or t, c=c, n=state_attr(e, 'sample_count'), dirty=state_attr(e, 'dirty_count'))] %}
+                  {%- set ns.rows = ns.rows + [dict(name=state_attr(t, 'friendly_name') or t, c=c, n=state_attr(e, 'sample_count'), dirty=state_attr(e, 'dirty_count'), why=state_attr(e, 'calibration_suggested'))] %}
                 {%- endif %}
               {%- endfor %}
               {%- if ns.rows %}
@@ -105,6 +105,13 @@ views:
               {%- endfor %}
 
               *Switch these on and off a few times while nothing else changes. Lights that always switch together: switch each one on its own now and then.*
+              {%- if ns.rows | selectattr('why') | list %}
+
+              **Calibration suggested** (press *Calibrate* on the device or its group)
+              {% for r in ns.rows | selectattr('why') | sort(attribute='name') %}
+              - {{ r.name }}: {{ r.why }}
+              {%- endfor %}
+              {%- endif %}
               {%- else %}
               All devices are learned.
               {%- endif %}

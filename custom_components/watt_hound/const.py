@@ -66,6 +66,7 @@ ATTR_REFERENCE_SENSOR = "reference_sensor"
 ATTR_ACCURACY = "accuracy"
 ATTR_SOURCE = "source"
 ATTR_SYNCED_WITH = "synced_with"
+ATTR_CALIBRATION_SUGGESTED = "calibration_suggested"
 ATTR_GROUP_COUNT = "group_measurements"
 ATTR_MEASURING_POINT = "measuring_point"
 
@@ -98,6 +99,9 @@ EVENT_POWER_CHANGED = "watt_hound_power_changed"
 SYNC_GAP = 2.0
 SYNC_SHARE = 0.8
 SYNC_MIN_EVENTS = 3
+SYNC_WINDOW = 50  # counts are halved here, so old habits fade
+# Groups (see synced.py): a pair that is one stays one down to this share
+SYNC_LEAVE_SHARE = 0.6
 
 # Where a device's power comes from
 SOURCE_MEASURED = "measured"  # switched alone often enough
@@ -197,6 +201,13 @@ CAL_SETTLE = 2.0  # s after the meter showed it, for late phases and drivers
 CAL_STEP_ESTIMATE = 8.0  # s per measured step, for the plan's duration
 CAL_CONFIRM_SECONDS = 600  # the plan can be confirmed in the dialog this long
 CAL_BRIGHTNESS_TOLERANCE = 13  # of 255: a light reporting this close is fine
+
+# Suggesting a calibration (see suggest.py), never started by itself
+SUGGEST_CONFIDENCE = 0.6  # below this, as in the dashboard's "Still learning"
+SUGGEST_MIN_SWITCHES = 10  # the device had its chance to be learned
+SUGGEST_QUIET_DAYS = 30  # after a calibration
+SUGGEST_EVERY_DAYS = 7  # at most one notification in this time
+SUGGEST_HOUR = 10  # local time of the daily check
 
 # Accuracy check: learned/reference outside this band hints at the timing
 TIMING_HINT_LOW = 0.85

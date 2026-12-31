@@ -34,6 +34,7 @@ from typing import Any, Optional
 from homeassistant.components import persistent_notification
 from homeassistant.const import EVENT_STATE_CHANGED, STATE_OFF, STATE_ON
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, State, callback
+from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_call_later, async_track_time_interval
 from homeassistant.helpers.storage import Store
@@ -99,6 +100,7 @@ from .measure import (
     measure_cluster,
 )
 from .statistics import DeviceStats, bucket_of, interpolate
+from .synced import SyncGroups
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -235,6 +237,11 @@ class PowerLearnerCoordinator:
         self.calibrating: set[str] = set()
         self.calibration: Any = None  # calibration.Calibration, set in __init__
         self.watchdog: Any = None  # watchdog.Watchdog, set in __init__
+        self.advisor: Any = None  # suggest.CalibrationAdvisor, set in __init__
+        # Devices that switch together, found by WattHound
+        self.sync_groups = SyncGroups()
+        self.suggestion_state: dict[str, Any] = {}  # see suggest.py
+        self.entry_id = entry_id
         # Loads that are not learned but disturb, and background noise
         self._foreign_events: list[tuple[datetime, str]] = []
         self._loads: dict[str, str | None] = {}  # foreign power sensor → device id
@@ -395,6 +402,7 @@ class PowerLearnerCoordinator:
     async def async_setup(self) -> None:
         """Load stored data and start listening."""
         await self._async_load()
+        self._update_groups()
         if self.sub_meters:
             self._energy_parents = await async_energy_parents(self.hass, self.points)
             self.topology = self._build_topology()
@@ -573,6 +581,7 @@ class PowerLearnerCoordinator:
         members = {e.entity_id for e in moment.events}
         for entity_id in members:
             self._get_or_create_stats(entity_id).add_switch(sorted(members - {entity_id}))
+        self._update_groups()
 
         result = measure_cluster(
             moment.events, raw, self._recent_events, self.clean_window,
@@ -685,6 +694,10 @@ class PowerLearnerCoordinator:
     def add_point_votes(self, entity_id: str, result: ClusterResult) -> None:
         if result.seen and len(self.points) > 1:
             self._get_or_create_stats(entity_id).add_point_votes(result.seen, result.available)
+
+    @callback
+    def mark_calibrated(self, entity_id: str) -> None:
+        self._get_or_create_stats(entity_id).calibrated_ts = dt_util.utcnow().isoformat()
 
     @callback
     def calibration_done(self) -> None:
@@ -1004,9 +1017,15 @@ class PowerLearnerCoordinator:
         power = self.learned_power(entity_id)
         if power is None:
             return confidence
-        # A lamp smaller than the meter's own movement cannot be trusted
-        cap = noise_confidence(power, self._noise.of(self._read_from(entity_id)))
-        return round(min(confidence, cap), 3)
+        return round(min(confidence, self.noise_cap(entity_id)), 3)
+
+    def noise_cap(self, entity_id: str) -> float:
+        """Highest confidence possible: a lamp smaller than the meter's own
+        movement cannot be trusted. 1.0 without a learned power."""
+        power = self.learned_power(entity_id)
+        if power is None:
+            return 1.0
+        return noise_confidence(power, self._noise.of(self._read_from(entity_id)))
 
     def group_measurements(self, entity_id: str) -> int:
         return self._groups.members(entity_id)
@@ -1015,6 +1034,82 @@ class PowerLearnerCoordinator:
         """Devices that usually switch in the same moment as this one."""
         stats = self._stats.get(entity_id)
         return [] if stats is None else stats.synced_with(SYNC_SHARE, SYNC_MIN_EVENTS)
+
+    # ------------------------------------------------------------------
+    # Groups: devices that switch together (see synced.py)
+    # ------------------------------------------------------------------
+
+    @callback
+    def _update_groups(self) -> None:
+        stats = {e: s for e, s in self._stats.items() if s.partners and self.is_tracked(e)}
+        pairs = [(e, other) for e, s in stats.items() for other in s.partners if other in stats]
+        if self.sync_groups.update(
+            pairs, lambda a, b: stats[a].synced_share(b, SYNC_MIN_EVENTS)
+        ):
+            _LOGGER.debug("Groups: %s", self.sync_groups.groups)
+
+    def group_identifier(self, number: int) -> str:
+        """Identifier of the group's WattHound device, start of its unique ids.
+
+        Not DOMAIN_...: those belong to single lights and switches.
+        """
+        return f"{self.entry_id}_group_{number}"
+
+    def group_number(self, identifier: str) -> int | None:
+        """The other way round; None if it is no group of this entry."""
+        number = identifier.removeprefix(f"{self.entry_id}_group_")
+        return int(number) if number != identifier and number.isdigit() else None
+
+    def device_name(self, entity_id: str) -> str:
+        state = self.hass.states.get(entity_id)
+        return state.name if state is not None and state.name else entity_id
+
+    def group_name(self, number: int) -> str:
+        """Name of the group's device, also if the user renamed it."""
+        device = dr.async_get(self.hass).async_get_device(
+            identifiers={(DOMAIN, self.group_identifier(number))}
+        )
+        if device is not None and (name := device.name_by_user or device.name):
+            return name
+        return ", ".join(self.device_name(e) for e in self.sync_groups.groups.get(number, []))
+
+    def group_power(self, number: int) -> float | None:
+        """Learned power of all members, None while one is not learned."""
+        powers = [self.learned_power(e) for e in self.sync_groups.groups.get(number, [])]
+        if not powers or any(p is None for p in powers):
+            return None
+        return round(sum(powers), 1)
+
+    def group_check(self, members: Iterable[str]) -> tuple[float, float] | None:
+        """(measured together, sum of the single values) of these devices.
+
+        Only if every one was measured alone: a value calculated from the
+        group would always fit. Same brightness ranges on both sides.
+        """
+        members = sorted(members)
+        best: tuple[int, float, float] | None = None
+        for eq in self._groups.equations.values():
+            terms = eq["terms"]
+            values = eq["values"]
+            if (
+                sorted(t[0] for t in terms) != members
+                or len({t[1] for t in terms}) != 1
+                or len(values) < self.min_samples
+                or (best is not None and len(values) <= best[0])
+            ):
+                continue
+            single = [
+                stats.power_at(
+                    None if b is None else (b + 0.5) / BRIGHTNESS_BUCKETS, self.min_samples
+                ) if (stats := self._stats.get(e)) else None
+                for e, _, b in terms
+            ]
+            if any(p is None for p in single):
+                continue
+            together = DeviceStats(entity_id="").trimmed_mean(values)
+            if together is not None:
+                best = (len(values), together, sum(single))
+        return None if best is None else (round(best[1], 1), round(best[2], 1))
 
     def explained_power(self) -> float:
         """Sum of the learned power of all tracked devices that are on now."""
@@ -1141,12 +1236,14 @@ class PowerLearnerCoordinator:
             stats.switch_count += hist.switch_count
             for other, n in hist.partners.items():
                 stats.partners[other] = stats.partners.get(other, 0) + n
+            stats.fade_partners()
             if stats.last_clean_ts is None:
                 stats.last_clean_ts = hist.last_clean_ts
             stats.trim()
         if groups is not None:
             self._groups.prepend(groups)
         self._solution = None
+        self._update_groups()
         self.history_start = min(self.history_start, start)
         self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
         self._notify_listeners()
@@ -1222,11 +1319,20 @@ class PowerLearnerCoordinator:
                 self._groups = GroupStore.from_list(data.get("groups"), self.max_samples)
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.warning("Could not restore group measurements: %s", exc)
+            try:
+                self.sync_groups = SyncGroups.from_dict(data.get("sync_groups"))
+            except Exception as exc:  # noqa: BLE001
+                _LOGGER.warning("Could not restore the synced groups: %s", exc)
+            self.suggestion_state = dict(data.get("suggestion") or {})
         _LOGGER.debug("Loaded %d device stats from storage", len(self._stats))
 
     async def async_save(self) -> None:
         """Write the learned data now."""
         await self._store.async_save(self._data_to_save())
+
+    @callback
+    def async_schedule_save(self) -> None:
+        self._store.async_delay_save(self._data_to_save, SAVE_DELAY)
 
     @callback
     def _data_to_save(self) -> dict:
@@ -1236,4 +1342,6 @@ class PowerLearnerCoordinator:
             "history_start": self.history_start.isoformat(),
             "timing": self.timing_suggestion,
             "noise": self._noise.to_dict(),
+            "sync_groups": self.sync_groups.to_dict(),
+            "suggestion": self.suggestion_state,
         }

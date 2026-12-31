@@ -4,6 +4,14 @@ Short notes per version, shown as release notes in the Marketplace. Each
 release takes its section from here (the Validate workflow checks that the
 version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
 
+## 0.13.0
+- Groups: lights and switches that switch together at least 80 % of the time, both ways, now get a WattHound device of their own, e.g. "Group Entrance, Wardrobe", with the sum of their learned power. WattHound finds them by itself.
+- *Calibrate* on a group calibrates all its enabled members in one run. The plan names who is left out and why, and the result compares the single values with what the group drew together.
+- WattHound suggests a calibration for enabled devices it is less than 60 % sure about: attribute `calibration_suggested`, a list in the dashboard and at most one notification a week. It never starts one by itself.
+- `synced_with` forgets old habits: after you change an automation, it is right again after about 20 switch actions instead of possibly hundreds.
+- If the lights do not fit into one calibration, the plan takes as many as fit and names the others, instead of refusing or leaving them out silently.
+- The dashboard has a new list; copy `docs/dashboard.yaml` again to get it.
+
 ## 0.12.0
 - Night consumption: WattHound finds the night from your lights and shows how much the house uses per hour in it (`sensor.watthound_night_consumption`). Unlike the base load, this shows devices that run longer than they used to, like an iced-up freezer.
 - The morning summary tells you once when the night consumption rose compared with some weeks ago. The threshold (20 W) can be changed under *Configure → Base load watchdog*. The first comparison needs 21 nights.

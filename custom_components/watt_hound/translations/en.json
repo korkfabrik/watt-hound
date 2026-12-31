@@ -145,7 +145,7 @@
         "step": {
           "confirm": {
             "title": "Start calibration of {light}?",
-            "description": "**Lights:** {lights}\n\n**Switch actions:** {switches}, about {minutes} min\n\n**Automations paused meanwhile:** {automations}\n\nSubmit starts the run. Each light is switched on and off alone. Afterwards every light gets its previous state back. *Stop calibration* on the WattHound device ends the run at any time."
+            "description": "**Lights:** {lights}\n\n**Switch actions:** {switches}, about {minutes} min\n\n**Automations paused meanwhile:** {automations}\n\nAutomations that switch these lights together should be listed here.\n\nSubmit starts the run. Each light is switched on and off alone. Afterwards every light gets its previous state back. *Stop calibration* on the WattHound device ends the run at any time."
           }
         },
         "abort": {
@@ -154,6 +154,27 @@
           "unavailable": "A light of the plan is not available. Press Calibrate again once it is back."
         }
       }
+    },
+    "confirm_calibration_partial": {
+      "title": "Start calibration of {light}?",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Start calibration of {light}?",
+            "description": "**Lights:** {lights}\n\n**Left out, not enabled for calibration:** {disabled}\n\n**Left out, not available:** {unavailable}\n\n**No room left in this run, calibrate again afterwards:** {full}\n\n**Switch actions:** {switches}, about {minutes} min\n\n**Automations paused meanwhile:** {automations}\n\nAutomations that switch these lights together should be listed here.\n\nSubmit starts the run. Each light is switched on and off alone. Afterwards every light gets its previous state back. *Stop calibration* on the WattHound device ends the run at any time."
+          }
+        },
+        "abort": {
+          "expired": "This plan is no longer valid. Press Calibrate for a new one.",
+          "running": "A calibration is already running.",
+          "unavailable": "A light of the plan is not available. Press Calibrate again once it is back."
+        }
+      }
+    }
+  },
+  "device": {
+    "synced_group": {
+      "name": "Group {members}"
     }
   }
 }
