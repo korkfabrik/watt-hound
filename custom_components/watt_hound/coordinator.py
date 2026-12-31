@@ -1101,6 +1101,23 @@ class PowerLearnerCoordinator:
         entities.update(self._stats)
         return sorted(e for e in entities if self.is_tracked(e))
 
+    def room_lights(self) -> list[str]:
+        """Lights that tell whether someone is up.
+
+        Also those that are not learned because they measure themselves, but
+        no groups, no indicator lights and nothing the user excluded.
+        """
+        result = []
+        for state in self.hass.states.async_all("light"):
+            entry = self._ent_reg.async_get(state.entity_id)
+            if (
+                state.entity_id not in self.excluded_entities
+                and not is_group_state(state)
+                and (entry is None or (entry.entity_category is None and entry.hidden_by is None))
+            ):
+                result.append(state.entity_id)
+        return sorted(result)
+
     def merge_history(
         self, learned: dict[str, DeviceStats], start: datetime,
         groups: GroupStore | None = None,

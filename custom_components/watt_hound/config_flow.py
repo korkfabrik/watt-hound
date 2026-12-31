@@ -59,6 +59,7 @@ from .const import (
     CONF_WD_MORNING,
     CONF_WD_NIGHT_END,
     CONF_WD_NIGHT_START,
+    CONF_WD_RISE,
     CONF_WD_THRESHOLD,
     DEFAULT_CLEAN_WINDOW,
     DEFAULT_HISTORY_DAYS,
@@ -195,6 +196,7 @@ def _watchdog_schema(cur: dict[str, Any]) -> dict:
         CONF_WD_NIGHT_END: selector.TimeSelector(),
         CONF_WD_MORNING: selector.TimeSelector(),
         CONF_WD_EVENING: selector.TimeSelector(),
+        CONF_WD_RISE: box(5, 1000, "W"),
     }
     return {
         vol.Optional(CONF_WATCHDOG, default=values): section(

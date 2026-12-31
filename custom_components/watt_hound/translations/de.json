@@ -102,12 +102,14 @@
               "night_start": "Nacht beginnt",
               "night_end": "Nacht endet",
               "morning_time": "Zusammenfassung morgens um",
-              "evening_time": "Abendprüfung um"
+              "evening_time": "Abendprüfung um",
+              "night_rise": "Melden, wenn der Nachtverbrauch steigt um"
             },
             "data_description": {
               "duration": "Geräte mit Pausen, zum Beispiel Kühlschränke, gelten nicht als durchlaufend.",
               "morning_time": "Wie die Nacht war, jeden Tag um diese Zeit. Nachts kommt keine Meldung.",
-              "evening_time": "Meldet sich nur, wenn das Haus deutlich mehr verbraucht als sonst um diese Zeit."
+              "evening_time": "Meldet sich nur, wenn das Haus deutlich mehr verbraucht als sonst um diese Zeit.",
+              "night_rise": "Übliche Stunde der letzten 7 Nächte gegen Nächte von vor etwa vier Wochen, und mindestens 10 % mehr. Höher stellen, wenn deine Nächte stark schwanken, zum Beispiel mit Wärmepumpe."
             }
           }
         }

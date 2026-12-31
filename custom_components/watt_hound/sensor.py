@@ -122,11 +122,13 @@ async def async_setup_entry(
         overview.append(AccuracySensor(coordinator, entry))
     if coordinator.watchdog.enabled:
         overview.append(BaseLoadSensor(coordinator, entry))
+        overview.append(NightConsumptionSensor(coordinator, entry))
     else:
         ent_reg = er.async_get(hass)
-        unique_id = f"{entry.entry_id}_base_load"
-        if entity_id := ent_reg.async_get_entity_id("sensor", DOMAIN, unique_id):
-            ent_reg.async_remove(entity_id)
+        for key in ("base_load", "night_consumption"):
+            unique_id = f"{entry.entry_id}_{key}"
+            if entity_id := ent_reg.async_get_entity_id("sensor", DOMAIN, unique_id):
+                ent_reg.async_remove(entity_id)
     async_add_entities(overview)
     _refresh()
 
@@ -585,6 +587,40 @@ class BaseLoadSensor(SensorEntity):
             "by_point": {
                 self._coordinator.point_name(p): round(base[p], 1)
                 for p in self._coordinator.points if p in base
+            },
+        }
+
+
+class NightConsumptionSensor(BaseLoadSensor):
+    """Typical hour of the last night: Wh per hour, which is W (see nights.py)."""
+
+    _attr_name = "Night Consumption"
+    _attr_icon = "mdi:sleep"
+
+    def __init__(self, coordinator: PowerLearnerCoordinator, entry: ConfigEntry) -> None:
+        super().__init__(coordinator, entry)
+        self._attr_unique_id = f"{entry.entry_id}_night_consumption"
+
+    @property
+    def native_value(self) -> Optional[float]:
+        nights = self._watchdog.consumption
+        return nights[-1]["values"]["total"] if nights else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        nights = self._watchdog.consumption
+        night = nights[-1] if nights else {}
+        values = night.get("values", {})
+        return {
+            "night_start": night.get("start"),
+            "night_end": night.get("end"),
+            "detected": night.get("detected"),
+            "energy_kwh": night.get("energy"),
+            "usual": self._watchdog.usual_consumption,
+            "nights": len(nights),
+            "by_point": {
+                self._coordinator.point_name(p): values[p]
+                for p in self._coordinator.points if p in values
             },
         }
 

@@ -107,6 +107,10 @@ class _Series:
         i = bisect_right(self.times, ts.timestamp()) - 1
         return self.values[i] if i >= 0 else None
 
+    def changed_within(self, ts: datetime, seconds: float) -> bool:
+        i = bisect_right(self.times, ts.timestamp()) - 1
+        return i >= 0 and ts.timestamp() - self.times[i] <= seconds
+
 
 def _fetch(hass: HomeAssistant, start: datetime, end: datetime, entity_ids: list[str], *, attributes: bool):
     """Recorder history in compressed form (runs in the recorder's executor)."""

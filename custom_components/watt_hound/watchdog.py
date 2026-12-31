@@ -12,11 +12,14 @@ learned devices that are on), once a minute, and only at night:
   * Morning: a summary of the night. Nothing is reported during the night,
     except by the binary sensor and an event.
   * Evening: a hint if the house uses clearly more than usual at that time.
+  * Night consumption: energy per hour of each night, read from the recorder
+    in the morning, and a hint if it rose over the weeks (see nights.py).
 
 Observes only. Texts are German if Home Assistant is, else English.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import math
 import statistics
@@ -26,10 +29,11 @@ from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components import persistent_notification
-from homeassistant.const import STATE_ON
-from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
+from homeassistant.const import STATE_ON, SUN_EVENT_SUNRISE, SUN_EVENT_SUNSET
+from homeassistant.core import CALLBACK_TYPE, CoreState, HomeAssistant, callback
 from homeassistant.helpers.event import async_track_time_interval
 from homeassistant.helpers.storage import Store
+from homeassistant.helpers.sun import get_astral_event_next
 from homeassistant.util import dt as dt_util
 
 from .const import (
@@ -40,11 +44,19 @@ from .const import (
     CONF_WD_MORNING,
     CONF_WD_NIGHT_END,
     CONF_WD_NIGHT_START,
+    CONF_WD_RISE,
     CONF_WD_THRESHOLD,
     DOMAIN,
     EVENT_BASE_LOAD_HIGH,
     EVENT_EVENING_HIGH,
+    EVENT_NIGHT_RISE,
     EVENT_NIGHT_SUMMARY,
+    NC_CATCH_UP_DAYS,
+    NC_EARLIEST,
+    NC_KEEP_DAYS,
+    NC_MIDDLE,
+    NC_MIN_HOURS,
+    NC_STALE_MINUTES,
     STORAGE_VERSION,
     WD_COVERAGE,
     WD_DEFAULTS,
@@ -62,6 +74,7 @@ from .const import (
 )
 from .history import _fetch, _level, _Series
 from .measure import Location, Topology
+from .nights import Interval, compare, find_night, limit, mostly_on, typical_hour
 
 if TYPE_CHECKING:
     from .coordinator import PowerLearnerCoordinator
@@ -171,6 +184,19 @@ class _States:
             return False, None
         return True, _level(self._states[int(i)], self._entity_id)
 
+    def on_times(self, end: datetime) -> list[Interval]:
+        """When the device was on, up to `end`."""
+        result: list[Interval] = []
+        since: datetime | None = None
+        for state in self._states:
+            on, ts = state.get("s") == STATE_ON, dt_util.utc_from_timestamp(state["lu"])
+            if on and since is None:
+                since = ts
+            elif not on and since is not None:
+                result.append((since, ts))
+                since = None
+        return result if since is None else [*result, (since, end)]
+
 
 # ----------------------------------------------------------------------
 # Watchdog
@@ -189,6 +215,7 @@ class Watchdog:
         self.enabled = bool(cfg[CONF_WD_ENABLED])
         self.threshold = float(cfg[CONF_WD_THRESHOLD])
         self.duration = int(cfg[CONF_WD_DURATION])
+        self.rise = float(cfg[CONF_WD_RISE])
         self._start, self._end, self._morning, self._evening = (
             _parse(cfg[key], WD_DEFAULTS[key])
             for key in (CONF_WD_NIGHT_START, CONF_WD_NIGHT_END, CONF_WD_MORNING, CONF_WD_EVENING)
@@ -205,6 +232,13 @@ class Watchdog:
         self._summary: dict[str, Any] | None = None  # finished night, not reported yet
         self._last_hour: list[tuple[datetime, Values]] = []
         self._evening_samples: list[Values] = []
+        # Night consumption, oldest first: {"date", "values", "start", "end", ...}
+        self._consumption: list[dict[str, Any]] = []
+        self._lamps: dict[str, list[str]] = {}  # day: lamps on in the middle of the night
+        self._checked: str | None = None  # last day whose night was looked at
+        self._reported: float | None = None  # W at the last hint, None: nothing open
+        self._lock = asyncio.Lock()
+        self._task: asyncio.Task[None] | None = None
 
     async def async_setup(self) -> None:
         if not self.enabled:
@@ -215,6 +249,10 @@ class Watchdog:
         self._history_done = bool(data.get("history_done"))
         self._night = data.get("night")
         self._summary = data.get("summary")
+        self._consumption = data.get("consumption") or []
+        self._lamps = data.get("lamps") or {}
+        self._checked = data.get("checked")
+        self._reported = data.get("reported")
         self._unsub = async_track_time_interval(
             self.hass, self._tick, MINUTE, name=f"{DOMAIN} watchdog"
         )
@@ -223,6 +261,8 @@ class Watchdog:
         if self._unsub is not None:
             self._unsub()
             self._unsub = None
+            if self._task is not None:
+                self._task.cancel()
             await self._store.async_save(self._data())
 
     def _data(self) -> dict[str, Any]:
@@ -232,6 +272,10 @@ class Watchdog:
             "history_done": self._history_done,
             "night": self._night,
             "summary": self._summary,
+            "consumption": self._consumption,
+            "lamps": self._lamps,
+            "checked": self._checked,
+            "reported": self._reported,
         }
 
     @callback
@@ -256,6 +300,17 @@ class Watchdog:
     @property
     def nights(self) -> list[dict[str, Any]]:
         return self._nights
+
+    @property
+    def consumption(self) -> list[dict[str, Any]]:
+        """Nights with their typical hour, oldest first."""
+        return self._consumption
+
+    @property
+    def usual_consumption(self) -> float | None:
+        """W of the weeks the last nights are compared with."""
+        found = compare(self._consumption, dt_util.now().date())
+        return None if found is None else found[1].get(TOTAL)
 
     @property
     def episode(self) -> dict[str, Any] | None:
@@ -400,21 +455,56 @@ class Watchdog:
     # Morning and evening
     # ------------------------------------------------------------------
 
-    def _report_morning(self, now: datetime) -> None:
-        if self._summary is None:
-            return
-        end = _iso(self._summary["end"])
-        day = dt_util.as_local(end).date()
+    def _due(self, day: date) -> datetime:
+        """When the night that ended on `day` is reported."""
+        end = self._fixed_night(day)[1]
         due = _at(day, self._morning)
-        if due < end:
-            due = _at(day + timedelta(days=1), self._morning)
-        if now < due:
+        return due if due >= end else _at(day + timedelta(days=1), self._morning)
+
+    def _last_due(self, now: datetime) -> date:
+        day = dt_util.as_local(now).date()
+        while self._due(day) > now:
+            day -= timedelta(days=1)
+        return day
+
+    def _report_morning(self, now: datetime) -> None:
+        if self._task is not None and not self._task.done():
             return
-        summary, self._summary = self._summary, None
-        self._changed()
-        if now - due > SUMMARY_MAX_AGE:
-            return  # Home Assistant was off
-        message = self._morning_text(summary)
+        if self._can_read_nights() and (
+            self._checked is None or self._checked < self._last_due(now).isoformat()
+        ):
+            self._task = self.hass.async_create_background_task(
+                self._morning_with_history(now), f"{DOMAIN} night consumption"
+            )
+        else:
+            self._send_morning(now, None)
+
+    async def _morning_with_history(self, now: datetime) -> None:
+        await self._read_nights()
+        self._send_morning(now, self._judge_rise(now))
+
+    def _send_morning(self, now: datetime, rise: dict[str, Any] | None) -> None:
+        """The summary of the night, once it is due, and the hint on a rise."""
+        summary = None
+        if self._summary is not None:
+            due = self._due(dt_util.as_local(_iso(self._summary["end"])).date())
+            if now >= due:
+                summary, self._summary = self._summary, None
+                self._changed()
+                if now - due > SUMMARY_MAX_AGE:
+                    summary = None  # Home Assistant was off
+        parts = []
+        if summary is not None:
+            parts.append(self._morning_text(summary))
+        if rise is not None:
+            parts.append(rise["message"])
+            self.hass.bus.async_fire(EVENT_NIGHT_RISE, rise)
+        if not parts:
+            return
+        message = "\n\n".join(parts)
+        if summary is None:
+            self._show(message)
+            return
         self._notify(EVENT_NIGHT_SUMMARY, message, {
             "normal": not summary["episodes"] and summary["low"] is not None,
             "base_load": round(summary["base"]),
@@ -464,6 +554,9 @@ class Watchdog:
 
     def _notify(self, event: str, message: str, data: dict[str, Any]) -> None:
         self.hass.bus.async_fire(event, {**data, "message": message})
+        self._show(message)
+
+    def _show(self, message: str) -> None:
         persistent_notification.async_create(
             self.hass, message, "WattHound", f"{DOMAIN}_watchdog"
         )
@@ -520,13 +613,170 @@ class Watchdog:
         return text
 
     # ------------------------------------------------------------------
+    # Night consumption
+    # ------------------------------------------------------------------
+
+    def _judge_rise(self, now: datetime) -> dict[str, Any] | None:
+        """Compare the last week with weeks ago; data of the hint, if one is due.
+
+        Reported once, and again only after another rise of the same size.
+        """
+        found = compare(self._consumption, dt_util.as_local(now).date())
+        if found is None or any(TOTAL not in values for values in found):
+            return None
+        recent, usual_values = found
+        power, before = recent[TOTAL], usual_values[TOTAL]
+        need = limit(before, self.rise)
+        if power - before < need:
+            if self._reported is not None and power - before < WD_END_SHARE * need:
+                self._reported = None
+                self._changed()
+            return None
+        if self._reported is not None and power - self._reported < need:
+            return None
+        self._reported = power
+        self._changed()
+        points = self.names(where(recent, usual_values, self.coordinator.topology))
+        data = {
+            "power": round(power),
+            "usual_power": round(before),
+            "excess_power": round(power - before),
+            "measuring_point": points or None,
+        }
+        if self._german:
+            text = (
+                "Das Haus braucht nachts mehr als vor einigen Wochen: "
+                f"{data['power']} statt {data['usual_power']} Wh pro Stunde."
+            )
+            text += f" Das meiste davon an {points}." if points else ""
+        else:
+            text = (
+                "The house uses more at night than some weeks ago: "
+                f"{data['power']} instead of {data['usual_power']} Wh per hour."
+            )
+            text += f" Most of it on {points}." if points else ""
+        return {**data, "message": text}
+
+    def _fixed_night(self, day: date) -> tuple[datetime, datetime]:
+        """The night from the settings that ends on `day`."""
+        over = self._end <= self._start
+        return self._night_from(day - timedelta(days=1) if over else day)
+
+    def _dark_hours(self, day: date) -> tuple[datetime, datetime]:
+        """The night of `day` lies in here: sunset to sunrise or the morning report."""
+        noon = _at(day - timedelta(days=1), time(12))
+        first = _at(day - timedelta(days=1), _parse(NC_EARLIEST, NC_EARLIEST))
+        last = min(self._due(day), _at(day, time(12)))
+        try:
+            first = max(first, get_astral_event_next(self.hass, SUN_EVENT_SUNSET, noon))
+            midnight = _at(day, time(0))
+            last = min(last, get_astral_event_next(self.hass, SUN_EVENT_SUNRISE, midnight))
+        except ValueError:
+            pass  # no sunset or sunrise at this latitude
+        return first, last
+
+    def _can_read_nights(self) -> bool:
+        """Lights and meters must be there: a meter without state has no unit."""
+        return (
+            "recorder" in self.hass.config.components
+            and self.hass.state is CoreState.running
+            and all(self.coordinator.read_sensor(p) is not None for p in self.coordinator.power_sensors)
+        )
+
+    async def _read_nights(self) -> None:
+        """Nights since the last look, from the recorder (read only)."""
+        async with self._lock:
+            last = self._last_due(dt_util.utcnow())
+            days = [last - timedelta(days=n) for n in range(NC_CATCH_UP_DAYS - 1, -1, -1)]
+            days = [d for d in days if self._checked is None or d.isoformat() > self._checked]
+            if not days:
+                return
+            try:
+                from homeassistant.components.recorder import get_instance
+
+                # The last changes may not be written yet (commit interval)
+                async with asyncio.timeout(60):
+                    await get_instance(self.hass).async_block_till_done()
+                lamps = self.coordinator.room_lights()
+                for day in days:
+                    at = _at(day, _parse(NC_MIDDLE, NC_MIDDLE))
+                    states = await self._recorded(lamps, at, at + MINUTE)
+                    if states:
+                        self._lamps[day.isoformat()] = sorted(
+                            e for e, s in states.items() if _States(e, s).on_level(at)[0]
+                        )
+                for day in days:
+                    await self._read_night(day, lamps)
+            except Exception:  # the morning report must not fail with it
+                _LOGGER.exception("WattHound: the night consumption could not be read")
+            self._checked = last.isoformat()
+            oldest = (last - timedelta(days=NC_KEEP_DAYS)).isoformat()
+            self._consumption = [n for n in self._consumption if n["date"] > oldest]
+            self._lamps = dict(sorted(self._lamps.items())[-NC_CATCH_UP_DAYS:])
+            self._changed()
+
+    async def _read_night(self, day: date, lamps: list[str]) -> None:
+        first, last = self._dark_hours(day)
+        night = None
+        always = mostly_on(self._lamps, day.isoformat())
+        lamps = [e for e in lamps if e not in always]
+        if lamps and first < last:
+            switches = [
+                e for e in self.coordinator.all_tracked_entities() if e.startswith("switch.")
+            ]
+            states = await self._recorded(lamps + switches, first, last)
+            times = {e: _States(e, s).on_times(last) for e, s in states.items()}
+            if any(e in times for e in lamps):
+                night = find_night(
+                    [i for e in lamps for i in times.get(e, ())],
+                    [i for e in switches for i in times.get(e, ())],
+                    first, last,
+                )
+        start, end = night or self._fixed_night(day)
+        if end - start < timedelta(hours=NC_MIN_HOURS):
+            return
+        samples = await self._history(start, end, unexplained=True, stale=NC_STALE_MINUTES)
+        values = typical_hour(samples, start, end)
+        if values is None or TOTAL not in values:
+            return
+        hours = (end - start) / timedelta(hours=1)
+        totals = [v[TOTAL] for _, v in samples]
+        self._consumption = [n for n in self._consumption if n["date"] != day.isoformat()] + [{
+            "date": day.isoformat(),
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "detected": night is not None,
+            "energy": round(statistics.fmean(totals) * hours / 1000, 3),
+            "values": values,
+        }]
+        self._consumption.sort(key=lambda n: n["date"])
+
+    async def _recorded(
+        self, entities: list[str], start: datetime, end: datetime
+    ) -> dict[str, list[dict[str, Any]]]:
+        from homeassistant.components.recorder import get_instance
+
+        if not entities:
+            return {}
+        return await get_instance(self.hass).async_add_executor_job(
+            partial(_fetch, self.hass, start, end, entities, attributes=False)
+        )
+
+    # ------------------------------------------------------------------
     # Start from the recorder history
     # ------------------------------------------------------------------
 
     async def async_learn_from_history(self) -> None:
-        """Once: past nights and evenings the recorder still has (read only)."""
-        if not self.enabled or self._history_done:
+        """Past nights and evenings the recorder still has (read only)."""
+        if not self.enabled:
             return
+        if not self._history_done:
+            await self._learn_base_from_history()
+        if self._can_read_nights():
+            await self._read_nights()
+
+    async def _learn_base_from_history(self) -> None:
+        """Once: the low values of past nights, and past evenings."""
         if "recorder" in self.hass.config.components:
             now = dt_util.utcnow()
             today = dt_util.as_local(now).date()
@@ -554,17 +804,29 @@ class Watchdog:
         self, days: list[dict[str, Any]], day: date, start: datetime, end: datetime,
         pick: Callable[[list[float]], float], keep: int, *, unexplained: bool,
     ) -> None:
-        from homeassistant.components.recorder import get_instance
-
         if any(d["date"] == day.isoformat() for d in days):
             return  # seen live
+        samples = [v for _, v in await self._history(start, end, unexplained=unexplained)]
+        if (values := reduce_samples(samples, (end - start) / MINUTE, pick)) is not None:
+            self._add(days, day.isoformat(), values, keep)
+
+    async def _history(
+        self, start: datetime, end: datetime, *, unexplained: bool, stale: int | None = None
+    ) -> list[tuple[datetime, Values]]:
+        """Recorded consumption, one value per minute; gaps are left out.
+
+        With `stale`, also minutes in which no mains sensor had a new value
+        for that many minutes.
+        """
+        from homeassistant.components.recorder import get_instance
+
         co = self.coordinator
         recorder = get_instance(self.hass)
         history = await recorder.async_add_executor_job(
             partial(_fetch, self.hass, start, end, co.points, attributes=False)
         )
         if not all(history.get(p) for p in co.power_sensors):
-            return
+            return []
         meters = {
             p: _Series(history.get(p, []), 1000.0 if co.reports_kw(p) else 1.0) for p in co.points
         }
@@ -578,12 +840,15 @@ class Watchdog:
         samples = []
         for minute in range(int((end - start) / MINUTE)):
             ts = start + minute * MINUTE
+            if stale is not None and not any(
+                meters[p].changed_within(ts, stale * 60) for p in co.power_sensors
+            ):
+                continue
             loads: list[Load] = []
             for entity_id, states in devices.items():
                 on, level = states.on_level(ts)
                 if on and (power := co.power_at(entity_id, level)):
                     loads.append((co.location_of(entity_id), power))
             if (v := split({p: s.at(ts) for p, s in meters.items()}, co.topology, loads)) is not None:
-                samples.append(v)
-        if (values := reduce_samples(samples, (end - start) / MINUTE, pick)) is not None:
-            self._add(days, day.isoformat(), values, keep)
+                samples.append((ts, v))
+        return samples
