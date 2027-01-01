@@ -14,6 +14,7 @@ from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
+from .naming import StableObjectId
 from .watchdog import Watchdog
 
 
@@ -30,11 +31,10 @@ async def async_setup_entry(
         ent_reg.async_remove(entity_id)
 
 
-class BaseLoadHighSensor(BinarySensorEntity):
+class BaseLoadHighSensor(StableObjectId, BinarySensorEntity):
     """On while the unexplained power stays well above the base load at night."""
 
-    _attr_has_entity_name = True
-    _attr_name = "Base Load High"
+    _attr_translation_key = "base_load_high"
     _attr_device_class = BinarySensorDeviceClass.PROBLEM
     _attr_should_poll = False
 

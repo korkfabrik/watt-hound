@@ -18,6 +18,7 @@ from homeassistant.helpers.start import async_at_started
 
 from .const import DOMAIN
 from .coordinator import PowerLearnerCoordinator
+from .naming import StableObjectId
 from .sensor import CALIBRATE_SUFFIX, RESET_SUFFIX, _friendly_name, group_device_info
 
 
@@ -82,11 +83,10 @@ def _can_calibrate(coordinator: PowerLearnerCoordinator, number: int) -> bool:
     return any(coordinator.calibration.enabled(e) for e in members)
 
 
-class LearnFromHistoryButton(ButtonEntity):
+class LearnFromHistoryButton(StableObjectId, ButtonEntity):
     """Reads the history before WattHound was set up and learns from it."""
 
-    _attr_has_entity_name = True
-    _attr_name = "Learn from history"
+    _attr_translation_key = "learn_from_history"
     _attr_icon = "mdi:history"
 
     def __init__(self, entry: ConfigEntry) -> None:
@@ -106,11 +106,10 @@ class LearnFromHistoryButton(ButtonEntity):
         async_start_history(self.hass, self._entry, manual=True)
 
 
-class CheckTimingButton(ButtonEntity):
+class CheckTimingButton(StableObjectId, ButtonEntity):
     """Reads the recorder: how late the meter shows switch actions; suggests timing."""
 
-    _attr_has_entity_name = True
-    _attr_name = "Check timing"
+    _attr_translation_key = "check_timing"
     _attr_icon = "mdi:timer-cog-outline"
 
     def __init__(self, entry: ConfigEntry) -> None:
@@ -130,11 +129,10 @@ class CheckTimingButton(ButtonEntity):
         async_start_timing(self.hass, self._entry)
 
 
-class StopCalibrationButton(ButtonEntity):
+class StopCalibrationButton(StableObjectId, ButtonEntity):
     """Emergency stop: ends a running calibration, everything is restored."""
 
-    _attr_has_entity_name = True
-    _attr_name = "Stop calibration"
+    _attr_translation_key = "stop_calibration"
     _attr_icon = "mdi:stop-circle-outline"
 
     def __init__(self, coordinator: PowerLearnerCoordinator, entry: ConfigEntry) -> None:
@@ -152,11 +150,10 @@ class StopCalibrationButton(ButtonEntity):
         self._coordinator.calibration.stop()
 
 
-class CalibrateButton(ButtonEntity):
+class CalibrateButton(StableObjectId, ButtonEntity):
     """Calibrate a light (and its synced partners): shows the plan to confirm."""
 
-    _attr_has_entity_name = True
-    _attr_name = "Calibrate"
+    _attr_translation_key = "calibrate"
     _attr_icon = "mdi:tune-variant"
     _attr_entity_category = EntityCategory.CONFIG
 
@@ -175,11 +172,10 @@ class CalibrateButton(ButtonEntity):
         await self._coordinator.calibration.async_press(self._tracked_entity_id, self._context)
 
 
-class CalibrateGroupButton(ButtonEntity):
+class CalibrateGroupButton(StableObjectId, ButtonEntity):
     """Calibrate the members of a group: shows the plan to confirm."""
 
-    _attr_has_entity_name = True
-    _attr_name = "Calibrate"
+    _attr_translation_key = "calibrate"
     _attr_icon = "mdi:tune-variant"
     _attr_entity_category = EntityCategory.CONFIG
     _attr_should_poll = False
@@ -203,11 +199,10 @@ class CalibrateGroupButton(ButtonEntity):
         await self._coordinator.calibration.async_press_group(self._number, self._context)
 
 
-class ResetButton(ButtonEntity):
+class ResetButton(StableObjectId, ButtonEntity):
     """Forget the learned power of one device, e.g. after changing the bulb."""
 
-    _attr_has_entity_name = True
-    _attr_name = "Reset learned power"
+    _attr_translation_key = "reset_learned_power"
     _attr_icon = "mdi:restore"
     _attr_entity_category = EntityCategory.CONFIG
 

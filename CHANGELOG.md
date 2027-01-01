@@ -4,6 +4,11 @@ Short notes per version, shown as release notes in the Marketplace. Each
 release takes its section from here (the Validate workflow checks that the
 version in `manifest.json` has one). Older versions: see `ROADMAP.md`.
 
+## 0.14.0
+- German names: with Home Assistant set to German, the sensors and buttons are called "Gelernte Leistung", "Kalibrieren" and so on. Entity IDs stay as they are, also for new devices, so dashboards, automations and the Energy Dashboard keep working. Names you chose yourself are kept.
+- Messages name the buttons the way your Home Assistant shows them.
+- Diagnostics download with all learned values, for bug reports: on a WattHound device *⋮ → Download diagnostics*. The file shows how long your lights were on and when the night began and ended, so look through it before you post it publicly.
+
 ## 0.13.0
 - Groups: lights and switches that switch together at least 80 % of the time, both ways, now get a WattHound device of their own, e.g. "Group Entrance, Wardrobe", with the sum of their learned power. WattHound finds them by itself.
 - *Calibrate* on a group calibrates all its enabled members in one run. The plan names who is left out and why, and the result compares the single values with what the group drew together.

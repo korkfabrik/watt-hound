@@ -279,6 +279,11 @@ class Watchdog:
         }
 
     @callback
+    def learned_data(self) -> dict[str, Any]:
+        """All learned values as they are stored, for the diagnostics."""
+        return self._data()
+
+    @callback
     def _changed(self) -> None:
         self._store.async_delay_save(self._data, 30)
         for cb in list(self._callbacks):

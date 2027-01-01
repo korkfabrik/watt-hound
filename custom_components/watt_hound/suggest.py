@@ -31,6 +31,7 @@ from .const import (
     SUGGEST_MIN_SWITCHES,
     SUGGEST_QUIET_DAYS,
 )
+from .naming import button_name
 
 if TYPE_CHECKING:
     from .coordinator import PowerLearnerCoordinator
@@ -117,8 +118,9 @@ class CalibrationAdvisor:
             number = self.coordinator.sync_groups.group_of(entity_id)
             button = name(entity_id) if number is None else self.coordinator.group_name(number)
             lines.setdefault(button, []).append(f"{name(entity_id)}: {why}")
+        calibrate = button_name(self.hass, "calibrate")
         text = "\n".join(
-            f"- *Calibrate* on **{button}** ({'; '.join(lights)})"
+            f"- *{calibrate}* on **{button}** ({'; '.join(lights)})"
             for button, lights in lines.items()
         )
         persistent_notification.async_create(
