@@ -99,6 +99,7 @@ from .measure import (
     joins,
     measure_cluster,
 )
+from .naming import button_name
 from .statistics import DeviceStats, bucket_of, interpolate
 from .synced import SyncGroups
 
@@ -671,7 +672,8 @@ class PowerLearnerCoordinator:
             self.hass,
             f"**{name}** now draws about {new:g} W instead of {old:g} W "
             "(several measurements in a row). WattHound has switched to the new value.\n\n"
-            "If that is wrong, press *Reset learned power* on its WattHound device.",
+            f"If that is wrong, press *{button_name(self.hass, 'reset_learned_power')}* on its "
+            "WattHound device.",
             "WattHound: power changed",
             f"{DOMAIN}_changed_{entity_id}",
         )
@@ -1325,6 +1327,15 @@ class PowerLearnerCoordinator:
                 _LOGGER.warning("Could not restore the synced groups: %s", exc)
             self.suggestion_state = dict(data.get("suggestion") or {})
         _LOGGER.debug("Loaded %d device stats from storage", len(self._stats))
+
+    def learned_entities(self) -> list[str]:
+        """Everything with learned data, also what is no longer tracked."""
+        return sorted(self._stats)
+
+    @callback
+    def learned_data(self) -> dict:
+        """All learned values as they are stored, for the diagnostics."""
+        return self._data_to_save()
 
     async def async_save(self) -> None:
         """Write the learned data now."""

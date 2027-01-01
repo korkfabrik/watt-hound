@@ -39,6 +39,10 @@
 - Diagnostic sensor *Measuring Point* per device with the share of measurements each point saw
 - Learning from history uses the same rules
 
+## Done in 0.14.0
+- Translated entity names (German) via translation keys; entity IDs stay, and new devices get the same IDs in every language (Home Assistant would translate them otherwise)
+- Diagnostics download with all learned values: everything on the WattHound device, else the part of that device or group
+
 ## Done in 0.13.0
 - Groups of synced devices, found by WattHound (pairs from 80 % both ways, apart below 60 %, connected pairs form a group): own device with the sum of the learned power, no energy sensor (would count twice)
 - Calibration button per group: all enabled members in one run, least known first, the plan names who is left out; result compared with the group's measured sum
@@ -106,8 +110,6 @@
 
 ## Then – Comfort
 - Cost per device: price as a number or a tariff entity, sensor in € per device
-- Translated entity names ("Gelernte Leistung", …) via translation keys; entity IDs stay
-- Diagnostics download (device → ⋮ → Download diagnostics) with all learned values, for support
 - Dashboard: accuracy, confidence, recent device changes, costs
 - "Relearn everything": drop learned power values and replay the full history with the current rules, e.g. after an update that improved learning. On-time and energy are kept and not recomputed (no jumps)
 

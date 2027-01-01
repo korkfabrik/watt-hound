@@ -176,5 +176,61 @@
     "synced_group": {
       "name": "Group {members}"
     }
+  },
+  "entity": {
+    "sensor": {
+      "learned_power": {
+        "name": "Learned Power"
+      },
+      "estimated_power": {
+        "name": "Estimated Power"
+      },
+      "estimated_energy": {
+        "name": "Estimated Energy"
+      },
+      "on_time": {
+        "name": "On Time"
+      },
+      "measuring_point": {
+        "name": "Measuring Point"
+      },
+      "unexplained_power": {
+        "name": "Unexplained Power"
+      },
+      "base_load": {
+        "name": "Base Load"
+      },
+      "night_consumption": {
+        "name": "Night Consumption"
+      },
+      "group_power": {
+        "name": "Group Power"
+      },
+      "accuracy": {
+        "name": "Accuracy"
+      }
+    },
+    "binary_sensor": {
+      "base_load_high": {
+        "name": "Base Load High"
+      }
+    },
+    "button": {
+      "learn_from_history": {
+        "name": "Learn from history"
+      },
+      "check_timing": {
+        "name": "Check timing"
+      },
+      "stop_calibration": {
+        "name": "Stop calibration"
+      },
+      "calibrate": {
+        "name": "Calibrate"
+      },
+      "reset_learned_power": {
+        "name": "Reset learned power"
+      }
+    }
   }
 }

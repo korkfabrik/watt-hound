@@ -198,6 +198,8 @@ The device **WattHound** has these as well:
 | `button.watthound_stop_calibration` | Stop a running [calibration](#calibration) at once; everything is restored |
 | `sensor.watthound_accuracy` | Only with the [accuracy check](#accuracy-check): how close WattHound comes to devices that measure themselves, in % |
 
+With Home Assistant set to German, the names are German (*Gelernte Leistung*, *Kalibrieren*, ...). The entity IDs above are the same in every language. This README uses the English names.
+
 Attributes of the *Learned Power* sensor:
 
 - `confidence` – 0.0 to 1.0: rises with the number of measurements, falls with their spread around the median (per brightness range for dimmable lights) and with their age (measurements older than 30 days count less, down to half at 180 days). Values calculated from group measurements are capped: 80 % for `solved`, 30 % for `estimated`
@@ -395,6 +397,7 @@ The cards find all WattHound sensors on their own. Only the two *Unexplained pow
 - **Light groups**: Groups are skipped automatically. Groups that HA cannot recognise as such (e.g. Zigbee2MQTT or deCONZ groups) switch together with their members, so those events are always dirty: exclude them in step 3.
 - **Debugging**: Add `logger: logs: custom_components.watt_hound: debug` to `configuration.yaml` to see every measurement in the log.
 - **Devices with own meters**: Skipped automatically when their device has a power sensor (Shelly Plug, 1PM, ...), unless the accuracy check is on. Exclude others in step 3.
+- **Reporting a problem**: Open a WattHound device and choose *⋮ → Download diagnostics*. On the device **WattHound** the file holds everything that was learned, on other devices only their part. There are no passwords in it, but names, entity IDs, on-times and when your nights began and ended: look through it before you attach it to a public issue.
 - **Standby loads**: The delta measures the difference between whatever state the device was in before and after. If a TV draws 5 W in standby, the "on" delta will reflect the step from 5 W to active power.
 
 ---

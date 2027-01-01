@@ -32,7 +32,7 @@
           "only_included": "Nur die oben gewählten Entitäten verfolgen"
         },
         "data_description": {
-          "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Accuracy*).",
+          "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Genauigkeit*).",
           "light_integrations": "Leer: Lichter aller Integrationen.",
           "switch_integrations": "Leer: Schalter aller Integrationen. Wähle nur Integrationen, die echte Verbraucher schalten (Shelly, ZHA, …), keine Dienste wie AdGuard oder Pi-hole.",
           "included_entities": "Werden unabhängig von den Filtern oben verfolgt, z. B. ein einzelner Schalter aus einer nicht gewählten Integration.",
@@ -79,11 +79,11 @@
         },
         "description": "Änderungen gelten sofort, gelernte Werte bleiben erhalten. Du kannst zwischen einem Gesamtsensor und einem Sensor pro Phase wechseln.\n\n{timing}",
         "data_description": {
-          "history_days": "Wie weit der Button „Learn from history“ am WattHound-Gerät zurückliest. Gelesen wird nur die Zeit vor der Einrichtung von WattHound, nichts wird doppelt gezählt.",
-          "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Accuracy*).",
+          "history_days": "Wie weit der Button „Aus Verlauf lernen“ am WattHound-Gerät zurückliest. Gelesen wird nur die Zeit vor der Einrichtung von WattHound, nichts wird doppelt gezählt.",
+          "validate_metered": "Lernt auch Lichter und Schalter, deren Gerät einen eigenen Leistungssensor hat (Shelly Plug, 1PM, …), und vergleicht das Ergebnis mit diesem Sensor. Zeigt, wie genau WattHound bei dir ist (Sensor *Genauigkeit*).",
           "energy_min_confidence": "Die geschätzte Energie zählt erst, wenn die Konfidenz eines Geräts diesen Wert erreicht (0 = immer). Gezählt wird ab diesem Moment; die Zeit davor wird nicht nachgetragen, das Energie-Dashboard bekommt also keinen Sprung.",
           "sub_meters": "Leistungssensoren, die einen Teil des Hauses messen: eine Unterverteilung, einen Stromkreis, ein Stockwerk (z. B. ein Shelly Pro 3EM in der Verteilung im OG). Lichter dahinter werden dort gemessen, mit weniger Rauschen. Nicht für einzelne Geräte: die haben ihren eigenen Leistungssensor.",
-          "calibration_entities": "Nur diese schaltet WattHound jemals, und nur, wenn du eine Kalibrierung mit *Calibrate* an ihrem Gerät startest. Lass alles weg, was nicht ausgehen darf (Kühlschrank, Gefriertruhe, Pumpen, Heizung).",
+          "calibration_entities": "Nur diese schaltet WattHound jemals, und nur, wenn du eine Kalibrierung mit *Kalibrieren* an ihrem Gerät startest. Lass alles weg, was nicht ausgehen darf (Kühlschrank, Gefriertruhe, Pumpen, Heizung).",
           "calibration_automations": "Sync-Automationen, die Lichter zusammen schalten (z. B. Eingang → Garderobe). Sie werden während einer Kalibrierung pausiert und danach wieder eingeschaltet, wenn sie vorher an waren.",
           "calibration_levels": "Nur 100 % (schnell) oder zusätzlich 65, 40 und 15 % (etwa 5 Minuten pro Licht, jeder Helligkeitsbereich bekommt eigene Werte).",
           "light_integrations": "Leer: Lichter aller Integrationen.",
@@ -145,13 +145,13 @@
         "step": {
           "confirm": {
             "title": "Kalibrierung von {light} starten?",
-            "description": "**Lichter:** {lights}\n\n**Schaltvorgänge:** {switches}, etwa {minutes} min\n\n**Solange pausierte Automationen:** {automations}\n\nAutomationen, die diese Lichter gemeinsam schalten, sollten hier stehen.\n\nMit dem Absenden startet der Lauf. Jedes Licht wird einzeln ein- und ausgeschaltet. Danach bekommt jedes Licht seinen vorherigen Zustand zurück. *Stop calibration* am WattHound-Gerät beendet den Lauf jederzeit."
+            "description": "**Lichter:** {lights}\n\n**Schaltvorgänge:** {switches}, etwa {minutes} min\n\n**Solange pausierte Automationen:** {automations}\n\nAutomationen, die diese Lichter gemeinsam schalten, sollten hier stehen.\n\nMit dem Absenden startet der Lauf. Jedes Licht wird einzeln ein- und ausgeschaltet. Danach bekommt jedes Licht seinen vorherigen Zustand zurück. *Kalibrierung stoppen* am WattHound-Gerät beendet den Lauf jederzeit."
           }
         },
         "abort": {
-          "expired": "Dieser Plan gilt nicht mehr. Drücke Calibrate für einen neuen.",
+          "expired": "Dieser Plan gilt nicht mehr. Drücke „Kalibrieren“ für einen neuen.",
           "running": "Es läuft schon eine Kalibrierung.",
-          "unavailable": "Ein Licht aus dem Plan ist nicht erreichbar. Drücke Calibrate noch einmal, sobald es zurück ist."
+          "unavailable": "Ein Licht aus dem Plan ist nicht erreichbar. Drücke „Kalibrieren“ noch einmal, sobald es zurück ist."
         }
       }
     },
@@ -161,13 +161,13 @@
         "step": {
           "confirm": {
             "title": "Kalibrierung von {light} starten?",
-            "description": "**Lichter:** {lights}\n\n**Nicht dabei, nicht zur Kalibrierung freigegeben:** {disabled}\n\n**Nicht dabei, nicht erreichbar:** {unavailable}\n\n**Passt nicht mehr in diesen Lauf, danach noch einmal kalibrieren:** {full}\n\n**Schaltvorgänge:** {switches}, etwa {minutes} min\n\n**Solange pausierte Automationen:** {automations}\n\nAutomationen, die diese Lichter gemeinsam schalten, sollten hier stehen.\n\nMit dem Absenden startet der Lauf. Jedes Licht wird einzeln ein- und ausgeschaltet. Danach bekommt jedes Licht seinen vorherigen Zustand zurück. *Stop calibration* am WattHound-Gerät beendet den Lauf jederzeit."
+            "description": "**Lichter:** {lights}\n\n**Nicht dabei, nicht zur Kalibrierung freigegeben:** {disabled}\n\n**Nicht dabei, nicht erreichbar:** {unavailable}\n\n**Passt nicht mehr in diesen Lauf, danach noch einmal kalibrieren:** {full}\n\n**Schaltvorgänge:** {switches}, etwa {minutes} min\n\n**Solange pausierte Automationen:** {automations}\n\nAutomationen, die diese Lichter gemeinsam schalten, sollten hier stehen.\n\nMit dem Absenden startet der Lauf. Jedes Licht wird einzeln ein- und ausgeschaltet. Danach bekommt jedes Licht seinen vorherigen Zustand zurück. *Kalibrierung stoppen* am WattHound-Gerät beendet den Lauf jederzeit."
           }
         },
         "abort": {
-          "expired": "Dieser Plan gilt nicht mehr. Drücke Calibrate für einen neuen.",
+          "expired": "Dieser Plan gilt nicht mehr. Drücke „Kalibrieren“ für einen neuen.",
           "running": "Es läuft schon eine Kalibrierung.",
-          "unavailable": "Ein Licht aus dem Plan ist nicht erreichbar. Drücke Calibrate noch einmal, sobald es zurück ist."
+          "unavailable": "Ein Licht aus dem Plan ist nicht erreichbar. Drücke „Kalibrieren“ noch einmal, sobald es zurück ist."
         }
       }
     }
@@ -175,6 +175,62 @@
   "device": {
     "synced_group": {
       "name": "Gruppe {members}"
+    }
+  },
+  "entity": {
+    "sensor": {
+      "learned_power": {
+        "name": "Gelernte Leistung"
+      },
+      "estimated_power": {
+        "name": "Geschätzte Leistung"
+      },
+      "estimated_energy": {
+        "name": "Geschätzte Energie"
+      },
+      "on_time": {
+        "name": "Einschaltdauer"
+      },
+      "measuring_point": {
+        "name": "Messpunkt"
+      },
+      "unexplained_power": {
+        "name": "Ungeklärte Leistung"
+      },
+      "base_load": {
+        "name": "Grundlast"
+      },
+      "night_consumption": {
+        "name": "Nachtverbrauch"
+      },
+      "group_power": {
+        "name": "Gruppenleistung"
+      },
+      "accuracy": {
+        "name": "Genauigkeit"
+      }
+    },
+    "binary_sensor": {
+      "base_load_high": {
+        "name": "Grundlast überschritten"
+      }
+    },
+    "button": {
+      "learn_from_history": {
+        "name": "Aus Verlauf lernen"
+      },
+      "check_timing": {
+        "name": "Zeitprüfung starten"
+      },
+      "stop_calibration": {
+        "name": "Kalibrierung stoppen"
+      },
+      "calibrate": {
+        "name": "Kalibrieren"
+      },
+      "reset_learned_power": {
+        "name": "Gelernte Leistung zurücksetzen"
+      }
     }
   }
 }

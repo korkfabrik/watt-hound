@@ -91,6 +91,7 @@ from .const import (
     STORAGE_VERSION,
 )
 from .measure import SwitchEvent, measure_cluster
+from .naming import button_name
 
 if TYPE_CHECKING:
     from homeassistant.config_entries import ConfigEntry
@@ -358,7 +359,8 @@ class Calibration:
             "Each light is switched alone, nothing else should change meanwhile. Afterwards "
             "every light gets its previous state back (on/off, brightness, colour) and the "
             "paused automations are switched back on, also if the run is stopped.\n\n"
-            "Stop at any time: *Stop calibration* on the WattHound device, or switch one of "
+            f"Stop at any time: *{button_name(self.hass, 'stop_calibration')}* on the WattHound "
+            "device, or switch one of "
             "these lights yourself."
         )
 
@@ -389,13 +391,14 @@ class Calibration:
         """Show the plan and offer it for confirmation; starts nothing."""
         if context is None or not await self._by_hand(context):
             raise ServiceValidationError(
-                "WattHound calibrates only when a signed-in user presses Calibrate, "
-                "not an automation"
+                "WattHound calibrates only when a signed-in user presses "
+                f"{button_name(self.hass, 'calibrate')}, not an automation"
             )
         if self.running:
             self._notify(
                 f"A calibration is running ({self._name(self.current or '')}). "
-                "Stop it first with *Stop calibration* on the WattHound device."
+                f"Stop it first with *{button_name(self.hass, 'stop_calibration')}* on the "
+                "WattHound device."
             )
             return
         self._drop_pending()
@@ -446,7 +449,10 @@ class Calibration:
     def _expired(self, _now: datetime) -> None:
         self._cancel_expiry = None
         self._drop_pending()
-        self._notify("The calibration was not confirmed in time. Press *Calibrate* for a new plan.")
+        self._notify(
+            "The calibration was not confirmed in time. Press "
+            f"*{button_name(self.hass, 'calibrate')}* for a new plan."
+        )
 
     @callback
     def confirm(self, plan_id: str) -> str | None:

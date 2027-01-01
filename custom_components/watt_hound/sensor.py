@@ -73,6 +73,7 @@ from .const import (
     TIMING_HINT_LOW,
 )
 from .coordinator import ALL, PowerLearnerCoordinator, brightness_level, is_group_state
+from .naming import StableObjectId
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -253,7 +254,7 @@ def _friendly_name(hass: HomeAssistant, entity_id: str) -> str:
     return entity_id.split(".", 1)[-1].replace("_", " ").title()
 
 
-class _WattHoundSensor(SensorEntity):
+class _WattHoundSensor(StableObjectId, SensorEntity):
     """Common base: one WattHound device per tracked light/switch."""
 
     _attr_device_class = SensorDeviceClass.POWER
@@ -261,9 +262,6 @@ class _WattHoundSensor(SensorEntity):
     _attr_native_unit_of_measurement = UnitOfPower.WATT
     _attr_should_poll = False
     _attr_suggested_display_precision = 1
-    # Entity name is combined with the device name ("Kitchen" + "Learned
-    # Power"), so entity IDs read sensor.<name>_learned_power.
-    _attr_has_entity_name = True
 
     def __init__(self, coordinator: PowerLearnerCoordinator, tracked_entity_id: str) -> None:
         self._coordinator = coordinator
@@ -305,7 +303,7 @@ class _WattHoundSensor(SensorEntity):
 class PowerLearnerSensor(_WattHoundSensor):
     """Learned power draw of a light or switch, independent of its state."""
 
-    _attr_name = "Learned Power"
+    _attr_translation_key = "learned_power"
     _attr_icon = "mdi:lightning-bolt-circle"
 
     def __init__(self, coordinator: PowerLearnerCoordinator, tracked_entity_id: str) -> None:
@@ -398,7 +396,7 @@ class EstimatedPowerSensor(_WattHoundSensor):
     Feed this one into an integration (Riemann sum) sensor for kWh.
     """
 
-    _attr_name = "Estimated Power"
+    _attr_translation_key = "estimated_power"
     _attr_icon = "mdi:flash"
 
     def __init__(self, coordinator: PowerLearnerCoordinator, tracked_entity_id: str) -> None:
@@ -458,7 +456,7 @@ class _UsageSensor(_WattHoundSensor):
 class EstimatedEnergySensor(_UsageSensor):
     """Energy in kWh at the learned power: add it to the Energy Dashboard."""
 
-    _attr_name = "Estimated Energy"
+    _attr_translation_key = "estimated_energy"
     _attr_icon = "mdi:lightning-bolt"
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
@@ -478,7 +476,7 @@ class EstimatedEnergySensor(_UsageSensor):
 class OnTimeSensor(_UsageSensor):
     """Total hours the light/switch was on."""
 
-    _attr_name = "On Time"
+    _attr_translation_key = "on_time"
     _attr_icon = "mdi:timer-outline"
     _attr_device_class = SensorDeviceClass.DURATION
     _attr_native_unit_of_measurement = UnitOfTime.HOURS
@@ -497,7 +495,7 @@ class OnTimeSensor(_UsageSensor):
 class MeasuringPointSensor(_WattHoundSensor):
     """Deepest measuring point(s) a device shows up on (diagnostic)."""
 
-    _attr_name = "Measuring Point"
+    _attr_translation_key = "measuring_point"
     _attr_icon = "mdi:sitemap-outline"
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_device_class = None
@@ -534,15 +532,14 @@ class MeasuringPointSensor(_WattHoundSensor):
         }
 
 
-class UnexplainedPowerSensor(SensorEntity):
+class UnexplainedPowerSensor(StableObjectId, SensorEntity):
     """House power minus the learned power of all devices that are on.
 
     Shows how much consumption WattHound cannot assign yet (standby, fridge,
     devices still learning or not tracked).
     """
 
-    _attr_has_entity_name = True
-    _attr_name = "Unexplained Power"
+    _attr_translation_key = "unexplained_power"
     _attr_icon = "mdi:help-circle-outline"
     _attr_device_class = SensorDeviceClass.POWER
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -596,11 +593,10 @@ class UnexplainedPowerSensor(SensorEntity):
         }
 
 
-class BaseLoadSensor(SensorEntity):
+class BaseLoadSensor(StableObjectId, SensorEntity):
     """Usual low value of the unexplained power at night (see watchdog.py)."""
 
-    _attr_has_entity_name = True
-    _attr_name = "Base Load"
+    _attr_translation_key = "base_load"
     _attr_icon = "mdi:weather-night"
     _attr_device_class = SensorDeviceClass.POWER
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -645,7 +641,7 @@ class BaseLoadSensor(SensorEntity):
 class NightConsumptionSensor(BaseLoadSensor):
     """Typical hour of the last night: Wh per hour, which is W (see nights.py)."""
 
-    _attr_name = "Night Consumption"
+    _attr_translation_key = "night_consumption"
     _attr_icon = "mdi:sleep"
 
     def __init__(self, coordinator: PowerLearnerCoordinator, entry: ConfigEntry) -> None:
@@ -676,15 +672,14 @@ class NightConsumptionSensor(BaseLoadSensor):
         }
 
 
-class GroupPowerSensor(SensorEntity):
+class GroupPowerSensor(StableObjectId, SensorEntity):
     """Learned power of a group of devices that switch together.
 
     No energy sensor: the members count theirs. No attribute `confidence` or
     `tracked_entity` either, the dashboard would take the group for a device.
     """
 
-    _attr_has_entity_name = True
-    _attr_name = "Group Power"
+    _attr_translation_key = "group_power"
     _attr_icon = "mdi:lightbulb-group"
     _attr_device_class = SensorDeviceClass.POWER
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -733,11 +728,10 @@ class GroupPowerSensor(SensorEntity):
         }
 
 
-class AccuracySensor(SensorEntity):
+class AccuracySensor(StableObjectId, SensorEntity):
     """How close the learned values come to devices that measure themselves."""
 
-    _attr_has_entity_name = True
-    _attr_name = "Accuracy"
+    _attr_translation_key = "accuracy"
     _attr_icon = "mdi:bullseye-arrow"
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_state_class = SensorStateClass.MEASUREMENT
